@@ -35,15 +35,22 @@ function Shipments() {
   const [sku, setSku] = useState("");
   const [quantity, setQuantity] = useState("");
 
+  // Edit shipment state
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editCustomerName, setEditCustomerName] = useState("");
+  const [editOrigin, setEditOrigin] = useState("");
+  const [editDestination, setEditDestination] = useState("");
+  const [updating, setUpdating] = useState(false);
+
   useEffect(() => {
     fetchShipments();
   }, []);
 
   const fetchShipments = async () => {
     try {
-      const response = await axios.get(
-        "http://localhost:8000/shipments/"
-      );
+      setError("");
+
+      const response = await axios.get("http://localhost:8000/shipments/");
 
       setShipments(response.data);
     } catch (error) {
@@ -70,16 +77,13 @@ function Shipments() {
       setError("");
       setSuccess("");
 
-      await axios.post(
-        "http://localhost:8000/shipments/",
-        {
-          customer_name: customerName,
-          origin: origin,
-          destination: destination,
-          sku: sku,
-          quantity: Number(quantity),
-        }
-      );
+      await axios.post("http://localhost:8000/shipments/", {
+        customer_name: customerName.trim(),
+        origin: origin.trim(),
+        destination: destination.trim(),
+        sku: sku.trim(),
+        quantity: Number(quantity),
+      });
 
       setSuccess("Shipment created successfully!");
 
@@ -103,10 +107,63 @@ function Shipments() {
     }
   };
 
-  const updateStatus = async (
-    shipmentId: number,
-    newStatus: string
-  ) => {
+  const startEditing = (shipment: Shipment) => {
+    setEditingId(shipment.id);
+
+    setEditCustomerName(shipment.customer_name);
+    setEditOrigin(shipment.origin);
+    setEditDestination(shipment.destination);
+
+    setError("");
+    setSuccess("");
+  };
+
+  const cancelEditing = () => {
+    setEditingId(null);
+
+    setEditCustomerName("");
+    setEditOrigin("");
+    setEditDestination("");
+  };
+
+  const updateShipment = async (shipmentId: number) => {
+    if (
+      !editCustomerName.trim() ||
+      !editOrigin.trim() ||
+      !editDestination.trim()
+    ) {
+      setError("Please fill in all fields.");
+      return;
+    }
+
+    try {
+      setUpdating(true);
+      setError("");
+      setSuccess("");
+
+      await axios.put(`http://localhost:8000/shipments/${shipmentId}`, {
+        customer_name: editCustomerName.trim(),
+        origin: editOrigin.trim(),
+        destination: editDestination.trim(),
+      });
+
+      setSuccess("Shipment updated successfully!");
+
+      cancelEditing();
+
+      await fetchShipments();
+    } catch (error: any) {
+      if (error.response?.data?.detail) {
+        setError(error.response.data.detail);
+      } else {
+        setError("Unable to update shipment.");
+      }
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  const updateStatus = async (shipmentId: number, newStatus: string) => {
     try {
       setError("");
       setSuccess("");
@@ -115,7 +172,7 @@ function Shipments() {
         `http://localhost:8000/shipments/${shipmentId}/status`,
         {
           status: newStatus,
-        }
+        },
       );
 
       setSuccess("Shipment status updated successfully!");
@@ -136,6 +193,7 @@ function Shipments() {
 
   return (
     <div className="dashboard">
+      {/* PAGE HEADER */}
       <div className="page-header">
         <div>
           <h1>Shipments</h1>
@@ -148,48 +206,22 @@ function Shipments() {
             setError("");
             setSuccess("");
           }}
-          style={{
-            marginTop: "20px",
-            padding: "12px 20px",
-            background: "#4338ca",
-            color: "white",
-            border: "none",
-            borderRadius: "8px",
-            fontWeight: "600",
-            cursor: "pointer",
-          }}
+          style={headerButton}
         >
           {showForm ? "Cancel" : "+ Create Shipment"}
         </button>
       </div>
 
-      {error && (
-        <p
-          style={{
-            color: "#dc2626",
-            marginBottom: "16px",
-          }}
-        >
-          {error}
-        </p>
-      )}
+      {/* MESSAGES */}
 
-      {success && (
-        <p
-          style={{
-            color: "#166534",
-            marginBottom: "16px",
-          }}
-        >
-          {success}
-        </p>
-      )}
+      {error && <p style={errorStyle}>{error}</p>}
+
+      {success && <p style={successStyle}>{success}</p>}
+
+      {/* CREATE SHIPMENT */}
 
       {showForm && (
-        <div
-          className="recent-section"
-          style={{ marginBottom: "24px" }}
-        >
+        <div className="recent-section" style={{ marginBottom: "24px" }}>
           <h2>Create Shipment</h2>
 
           <div
@@ -245,21 +277,14 @@ function Shipments() {
           <button
             onClick={createShipment}
             disabled={creating}
-            style={{
-              marginTop: "20px",
-              padding: "12px 24px",
-              background: "#16a34a",
-              color: "white",
-              border: "none",
-              borderRadius: "8px",
-              fontWeight: "600",
-              cursor: "pointer",
-            }}
+            style={createButton}
           >
             {creating ? "Creating..." : "Create Shipment"}
           </button>
         </div>
       )}
+
+      {/* SHIPMENT LIST */}
 
       <div className="recent-section">
         <h2>All Shipments</h2>
@@ -269,45 +294,119 @@ function Shipments() {
         ) : (
           <div className="shipment-list">
             {shipments.map((shipment) => (
-              <div
-                className="shipment-row"
-                key={shipment.id}
-                style={{
-                  gridTemplateColumns:
-                    "1.2fr 1fr 1.5fr 1.5fr",
-                }}
-              >
-                <span>{shipment.tracking_number}</span>
+              <div key={shipment.id}>
+                {/* NORMAL SHIPMENT ROW */}
 
-                <span>{shipment.customer_name}</span>
+                {editingId !== shipment.id && (
+                  <div
+                    className="shipment-row"
+                    style={{
+                      gridTemplateColumns: "1.2fr 1fr 1.5fr 1.5fr 0.8fr",
+                    }}
+                  >
+                    <span>{shipment.tracking_number}</span>
 
-                <span>
-                  {shipment.origin} → {shipment.destination}
-                </span>
+                    <span>{shipment.customer_name}</span>
 
-                <select
-                  value={shipment.status}
-                  onChange={(e) =>
-                    updateStatus(
-                      shipment.id,
-                      e.target.value
-                    )
-                  }
-                  style={{
-                    padding: "8px",
-                    border: "1px solid #d1d5db",
-                    borderRadius: "8px",
-                    fontWeight: "600",
-                    background: "white",
-                    cursor: "pointer",
-                  }}
-                >
-                  {STATUS_OPTIONS.map((status) => (
-                    <option key={status} value={status}>
-                      {status}
-                    </option>
-                  ))}
-                </select>
+                    <span>
+                      {shipment.origin} → {shipment.destination}
+                    </span>
+
+                    <select
+                      value={shipment.status}
+                      onChange={(e) =>
+                        updateStatus(shipment.id, e.target.value)
+                      }
+                      style={statusSelect}
+                    >
+                      {STATUS_OPTIONS.map((status) => (
+                        <option key={status} value={status}>
+                          {status}
+                        </option>
+                      ))}
+                    </select>
+
+                    <button
+                      onClick={() => startEditing(shipment)}
+                      style={editButton}
+                    >
+                      Edit
+                    </button>
+                  </div>
+                )}
+
+                {/* EDIT FORM */}
+
+                {editingId === shipment.id && (
+                  <div
+                    style={{
+                      padding: "20px",
+                      background: "#f8fafc",
+                      borderBottom: "1px solid #e5e7eb",
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "1fr 1fr 1fr",
+                        gap: "14px",
+                      }}
+                    >
+                      <div>
+                        <label style={labelStyle}>Customer Name</label>
+
+                        <input
+                          type="text"
+                          value={editCustomerName}
+                          onChange={(e) => setEditCustomerName(e.target.value)}
+                          style={inputStyle}
+                        />
+                      </div>
+
+                      <div>
+                        <label style={labelStyle}>Origin</label>
+
+                        <input
+                          type="text"
+                          value={editOrigin}
+                          onChange={(e) => setEditOrigin(e.target.value)}
+                          style={inputStyle}
+                        />
+                      </div>
+
+                      <div>
+                        <label style={labelStyle}>Destination</label>
+
+                        <input
+                          type="text"
+                          value={editDestination}
+                          onChange={(e) => setEditDestination(e.target.value)}
+                          style={inputStyle}
+                        />
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        display: "flex",
+                        gap: "10px",
+                        marginTop: "16px",
+                      }}
+                    >
+                      <button
+                        onClick={() => updateShipment(shipment.id)}
+                        disabled={updating}
+                        style={saveButton}
+                      >
+                        {updating ? "Saving..." : "Save Changes"}
+                      </button>
+
+                      <button onClick={cancelEditing} style={cancelButton}>
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -317,12 +416,100 @@ function Shipments() {
   );
 }
 
-const inputStyle = {
+/* ---------------- STYLES ---------------- */
+
+const headerButton: React.CSSProperties = {
+  marginTop: "20px",
+  padding: "12px 20px",
+  background: "#4338ca",
+  color: "white",
+  border: "none",
+  borderRadius: "8px",
+  fontWeight: 600,
+  cursor: "pointer",
+};
+
+const createButton: React.CSSProperties = {
+  marginTop: "20px",
+  padding: "12px 24px",
+  background: "#16a34a",
+  color: "white",
+  border: "none",
+  borderRadius: "8px",
+  fontWeight: 600,
+  cursor: "pointer",
+};
+
+const editButton: React.CSSProperties = {
+  padding: "8px 14px",
+  background: "#eef2ff",
+  color: "#4338ca",
+  border: "1px solid #c7d2fe",
+  borderRadius: "7px",
+  fontWeight: 600,
+  cursor: "pointer",
+};
+
+const saveButton: React.CSSProperties = {
+  padding: "9px 16px",
+  background: "#16a34a",
+  color: "white",
+  border: "none",
+  borderRadius: "7px",
+  fontWeight: 600,
+  cursor: "pointer",
+};
+
+const cancelButton: React.CSSProperties = {
+  padding: "9px 16px",
+  background: "white",
+  color: "#475569",
+  border: "1px solid #cbd5e1",
+  borderRadius: "7px",
+  fontWeight: 600,
+  cursor: "pointer",
+};
+
+const statusSelect: React.CSSProperties = {
+  padding: "8px",
+  border: "1px solid #d1d5db",
+  borderRadius: "8px",
+  fontWeight: 600,
+  background: "white",
+  cursor: "pointer",
+};
+
+const inputStyle: React.CSSProperties = {
   padding: "12px",
   border: "1px solid #d1d5db",
   borderRadius: "8px",
-  fontSize: "16px",
+  fontSize: "15px",
   width: "100%",
+  boxSizing: "border-box",
+};
+
+const labelStyle: React.CSSProperties = {
+  display: "block",
+  marginBottom: "6px",
+  fontSize: "13px",
+  fontWeight: 600,
+  color: "#475569",
+};
+
+const errorStyle: React.CSSProperties = {
+  color: "#dc2626",
+  background: "#fef2f2",
+  padding: "10px 14px",
+  borderRadius: "8px",
+  marginBottom: "16px",
+};
+
+const successStyle: React.CSSProperties = {
+  color: "#166534",
+  background: "#f0fdf4",
+  padding: "10px 14px",
+  borderRadius: "8px",
+  marginBottom: "16px",
 };
 
 export default Shipments;
