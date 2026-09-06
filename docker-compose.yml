@@ -12,6 +12,9 @@ services:
     ports:
       - "5432:5432"
 
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d shipment_db"]
       interval: 5s
@@ -58,3 +61,19 @@ services:
         condition: service_healthy
       inventory-service:
         condition: service_started
+
+
+  frontend:
+    build: ./frontend
+    container_name: shipment-frontend
+
+    ports:
+      - "5173:80"
+
+    depends_on:
+      - shipment-service
+      - inventory-service
+
+
+volumes:
+  postgres_data:
