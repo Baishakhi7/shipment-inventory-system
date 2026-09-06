@@ -1,0 +1,60 @@
+services:
+
+  postgres:
+    image: postgres:16
+    container_name: shipment-postgres
+
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: shipment_db
+
+    ports:
+      - "5432:5432"
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d shipment_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+
+  inventory-service:
+    build: ./inventory-service
+    container_name: inventory-api
+
+    ports:
+      - "8001:8001"
+
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: shipment_db
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+
+  shipment-service:
+    build: ./shipment-service
+    container_name: shipment-api
+
+    ports:
+      - "8000:8000"
+
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: shipment_db
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      INVENTORY_SERVICE_URL: http://inventory-service:8001
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+      inventory-service:
+        condition: service_started
