@@ -29,3 +29,6 @@ htmlcov/
 
 # Database backups
 *.sql
+
+# Test databases
+*.db

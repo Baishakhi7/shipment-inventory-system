@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
+from app.models.inventory import Inventory
 from app.schemas.inventory import (
     InventoryCreate,
     InventoryUpdate,
@@ -20,6 +21,7 @@ from app.services.inventory_service import (
     add_stock,
     reserve_stock,
     release_stock,
+    fulfil_stock,
     delete_inventory
 )
 
@@ -40,6 +42,47 @@ def get_db():
         db.close()
 
 
+# ------------------------------------------------------------
+# Small helpers so every endpoint handles "not found" the same way
+# ------------------------------------------------------------
+
+def find_by_id_or_404(db: Session, inventory_id: int) -> Inventory:
+    inventory = get_inventory_by_id(db, inventory_id)
+    if inventory is None:
+        raise HTTPException(status_code=404, detail="Inventory item not found")
+    return inventory
+
+
+def find_by_sku_or_404(db: Session, sku: str) -> Inventory:
+    inventory = get_inventory_by_sku(db, sku)
+    if inventory is None:
+        raise HTTPException(status_code=404, detail="Inventory item not found")
+    return inventory
+
+
+# Error messages for stock operations that fail their condition.
+# 409 Conflict = "your request clashes with the current state of the data"
+CONFLICT_MESSAGES = {
+    "reserve": "Insufficient available stock",
+    "release": "Cannot release more stock than reserved",
+    "fulfil": "Cannot fulfil more stock than reserved",
+}
+
+STOCK_OPERATIONS = {
+    "reserve": reserve_stock,
+    "release": release_stock,
+    "fulfil": fulfil_stock,
+}
+
+
+def run_stock_operation(db, inventory, action, quantity):
+    ok = STOCK_OPERATIONS[action](db, Inventory.id == inventory.id, quantity)
+    if not ok:
+        raise HTTPException(status_code=409, detail=CONFLICT_MESSAGES[action])
+    db.refresh(inventory)
+    return inventory
+
+
 # ============================================================
 # CREATE INVENTORY
 # ============================================================
@@ -53,22 +96,10 @@ def create_inventory(
     inventory: InventoryCreate,
     db: Session = Depends(get_db)
 ):
-    # Prevent duplicate SKU
-    existing_item = get_inventory_by_sku(
-        db,
-        inventory.sku
-    )
+    if get_inventory_by_sku(db, inventory.sku) is not None:
+        raise HTTPException(status_code=409, detail="SKU already exists")
 
-    if existing_item is not None:
-        raise HTTPException(
-            status_code=409,
-            detail="SKU already exists"
-        )
-
-    return create_inventory_item(
-        db,
-        inventory
-    )
+    return create_inventory_item(db, inventory)
 
 
 # ============================================================
@@ -86,11 +117,9 @@ def get_inventory(
 
 
 # ============================================================
-# GET INVENTORY BY SKU
+# BY SKU  (used by the Shipment Service)
+# IMPORTANT: keep /sku/... routes before /{inventory_id}
 # ============================================================
-
-# IMPORTANT:
-# Keep this before /{inventory_id}
 
 @router.get(
     "/sku/{sku}",
@@ -100,22 +129,35 @@ def get_inventory_item_by_sku(
     sku: str,
     db: Session = Depends(get_db)
 ):
-    inventory = get_inventory_by_sku(
-        db,
-        sku
-    )
+    return find_by_sku_or_404(db, sku)
 
-    if inventory is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Inventory item not found"
-        )
 
-    return inventory
+@router.patch(
+    "/sku/{sku}/{action}",
+    response_model=InventoryResponse
+)
+def stock_operation_by_sku(
+    sku: str,
+    action: str,
+    quantity_data: QuantityUpdate,
+    db: Session = Depends(get_db)
+):
+    """
+    action = reserve | release | fulfil
+
+    reserve -> set stock aside when a shipment is created
+    release -> put it back when a shipment is cancelled
+    fulfil  -> stock leaves for good when a shipment is delivered
+    """
+    if action not in STOCK_OPERATIONS:
+        raise HTTPException(status_code=404, detail="Unknown stock action")
+
+    inventory = find_by_sku_or_404(db, sku)
+    return run_stock_operation(db, inventory, action, quantity_data.quantity)
 
 
 # ============================================================
-# GET INVENTORY BY ID
+# BY ID  (used by the frontend)
 # ============================================================
 
 @router.get(
@@ -126,23 +168,8 @@ def get_inventory_item(
     inventory_id: int,
     db: Session = Depends(get_db)
 ):
-    inventory = get_inventory_by_id(
-        db,
-        inventory_id
-    )
+    return find_by_id_or_404(db, inventory_id)
 
-    if inventory is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Inventory item not found"
-        )
-
-    return inventory
-
-
-# ============================================================
-# UPDATE INVENTORY DETAILS
-# ============================================================
 
 @router.put(
     "/{inventory_id}",
@@ -153,38 +180,18 @@ def update_inventory_item(
     inventory_data: InventoryUpdate,
     db: Session = Depends(get_db)
 ):
-    inventory = get_inventory_by_id(
-        db,
-        inventory_id
-    )
+    inventory = find_by_id_or_404(db, inventory_id)
 
-    if inventory is None:
+    result = update_inventory(db, inventory, inventory_data)
+
+    if result is None:
         raise HTTPException(
-            status_code=404,
-            detail="Inventory item not found"
+            status_code=409,
+            detail="Quantity cannot be less than reserved quantity"
         )
 
-    # Don't allow total quantity to become
-    # smaller than already reserved quantity
-    if inventory_data.quantity < inventory.reserved_quantity:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "Quantity cannot be less than "
-                "reserved quantity"
-            )
-        )
+    return result
 
-    return update_inventory(
-        db,
-        inventory,
-        inventory_data
-    )
-
-
-# ============================================================
-# ADD STOCK
-# ============================================================
 
 @router.patch(
     "/{inventory_id}/add-stock",
@@ -195,27 +202,13 @@ def add_inventory_stock(
     quantity_data: QuantityUpdate,
     db: Session = Depends(get_db)
 ):
-    inventory = get_inventory_by_id(
-        db,
-        inventory_id
-    )
+    inventory = find_by_id_or_404(db, inventory_id)
 
-    if inventory is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Inventory item not found"
-        )
+    add_stock(db, Inventory.id == inventory.id, quantity_data.quantity)
+    db.refresh(inventory)
 
-    return add_stock(
-        db,
-        inventory,
-        quantity_data
-    )
+    return inventory
 
-
-# ============================================================
-# CHECK AVAILABLE STOCK
-# ============================================================
 
 @router.get(
     "/{inventory_id}/availability"
@@ -224,21 +217,7 @@ def check_inventory_availability(
     inventory_id: int,
     db: Session = Depends(get_db)
 ):
-    inventory = get_inventory_by_id(
-        db,
-        inventory_id
-    )
-
-    if inventory is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Inventory item not found"
-        )
-
-    available_quantity = (
-        inventory.quantity
-        - inventory.reserved_quantity
-    )
+    inventory = find_by_id_or_404(db, inventory_id)
 
     return {
         "id": inventory.id,
@@ -246,13 +225,9 @@ def check_inventory_availability(
         "product_name": inventory.product_name,
         "total_quantity": inventory.quantity,
         "reserved_quantity": inventory.reserved_quantity,
-        "available_quantity": available_quantity
+        "available_quantity": inventory.quantity - inventory.reserved_quantity
     }
 
-
-# ============================================================
-# RESERVE STOCK BY ID
-# ============================================================
 
 @router.patch(
     "/{inventory_id}/reserve",
@@ -263,76 +238,9 @@ def reserve_inventory_stock(
     quantity_data: QuantityUpdate,
     db: Session = Depends(get_db)
 ):
-    inventory = get_inventory_by_id(
-        db,
-        inventory_id
-    )
+    inventory = find_by_id_or_404(db, inventory_id)
+    return run_stock_operation(db, inventory, "reserve", quantity_data.quantity)
 
-    if inventory is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Inventory item not found"
-        )
-
-    result = reserve_stock(
-        db,
-        inventory,
-        quantity_data
-    )
-
-    if result is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Insufficient available stock"
-        )
-
-    return result
-
-
-# ============================================================
-# RESERVE STOCK BY SKU
-# ============================================================
-
-# THIS IS IMPORTANT FOR MICROSERVICE COMMUNICATION
-
-@router.patch(
-    "/sku/{sku}/reserve",
-    response_model=InventoryResponse
-)
-def reserve_inventory_by_sku(
-    sku: str,
-    quantity_data: QuantityUpdate,
-    db: Session = Depends(get_db)
-):
-    inventory = get_inventory_by_sku(
-        db,
-        sku
-    )
-
-    if inventory is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Inventory item not found"
-        )
-
-    result = reserve_stock(
-        db,
-        inventory,
-        quantity_data
-    )
-
-    if result is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Insufficient available stock"
-        )
-
-    return result
-
-
-# ============================================================
-# RELEASE STOCK
-# ============================================================
 
 @router.patch(
     "/{inventory_id}/release",
@@ -343,38 +251,9 @@ def release_inventory_stock(
     quantity_data: QuantityUpdate,
     db: Session = Depends(get_db)
 ):
-    inventory = get_inventory_by_id(
-        db,
-        inventory_id
-    )
+    inventory = find_by_id_or_404(db, inventory_id)
+    return run_stock_operation(db, inventory, "release", quantity_data.quantity)
 
-    if inventory is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Inventory item not found"
-        )
-
-    result = release_stock(
-        db,
-        inventory,
-        quantity_data
-    )
-
-    if result is None:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "Cannot release more stock "
-                "than reserved"
-            )
-        )
-
-    return result
-
-
-# ============================================================
-# DELETE INVENTORY
-# ============================================================
 
 @router.delete(
     "/{inventory_id}",
@@ -384,27 +263,13 @@ def delete_inventory_item(
     inventory_id: int,
     db: Session = Depends(get_db)
 ):
-    inventory = get_inventory_by_id(
-        db,
-        inventory_id
-    )
+    inventory = find_by_id_or_404(db, inventory_id)
 
-    if inventory is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Inventory item not found"
-        )
-
-    # Don't delete if stock is reserved
     if inventory.reserved_quantity > 0:
         raise HTTPException(
-            status_code=400,
+            status_code=409,
             detail="Cannot delete inventory with reserved stock"
         )
 
-    delete_inventory(
-        db,
-        inventory
-    )
-
+    delete_inventory(db, inventory)
     return None

@@ -8,7 +8,8 @@ from app.schemas.shipment import (
     ShipmentCreate,
     ShipmentUpdate,
     ShipmentStatusUpdate,
-    ShipmentResponse
+    ShipmentResponse,
+    StatusHistoryResponse
 )
 from app.services.shipment_service import (
     create_shipment,
@@ -101,6 +102,46 @@ def track_shipment(
         )
 
     return shipment
+
+
+# SHIPMENT STATUS HISTORY (timeline)
+@router.get(
+    "/{shipment_id}/history",
+    response_model=List[StatusHistoryResponse]
+)
+def get_shipment_history(
+    shipment_id: int,
+    db: Session = Depends(get_db)
+):
+    shipment = get_shipment_by_id(db, shipment_id)
+
+    if shipment is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Shipment not found"
+        )
+
+    return shipment.history
+
+
+# TRACKING HISTORY BY TRACKING NUMBER (for the customer timeline)
+@router.get(
+    "/track/{tracking_number}/history",
+    response_model=List[StatusHistoryResponse]
+)
+def track_shipment_history(
+    tracking_number: str,
+    db: Session = Depends(get_db)
+):
+    shipment = get_shipment_by_tracking_number(db, tracking_number)
+
+    if shipment is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Shipment not found"
+        )
+
+    return shipment.history
 
 
 # UPDATE SHIPMENT DETAILS

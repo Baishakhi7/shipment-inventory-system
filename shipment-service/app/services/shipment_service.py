@@ -1,16 +1,21 @@
+import logging
 import os
 from uuid import uuid4
 
 import httpx
 from fastapi import HTTPException
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.models.shipment import Shipment
+from app.models.shipment import Shipment, ShipmentStatusHistory
 from app.schemas.shipment import (
     ShipmentCreate,
     ShipmentUpdate,
     ShipmentStatusUpdate
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 # ============================================================
@@ -24,41 +29,57 @@ INVENTORY_SERVICE_URL = os.getenv(
 
 
 # ============================================================
-# CREATE SHIPMENT
+# STATE MACHINE
+# ============================================================
+# For each status, the ONLY statuses it is allowed to move to.
+# Like a board game: you can't jump from START straight to FINISH.
+# DELIVERED and CANCELLED are "final" - nothing comes after them.
+# A shipment can only be cancelled BEFORE it leaves the warehouse
+# area (CREATED or PICKED_UP).
+
+ALLOWED_TRANSITIONS = {
+    "CREATED": {"PICKED_UP", "CANCELLED"},
+    "PICKED_UP": {"IN_TRANSIT", "CANCELLED"},
+    "IN_TRANSIT": {"OUT_FOR_DELIVERY"},
+    "OUT_FOR_DELIVERY": {"DELIVERED"},
+    "DELIVERED": set(),
+    "CANCELLED": set(),
+}
+
+# Shipments in these states may be deleted.
+# Anything that has left the warehouse must be kept as a record.
+DELETABLE_STATUSES = {"CREATED", "CANCELLED"}
+
+
+# ============================================================
+# TALKING TO THE INVENTORY SERVICE
 # ============================================================
 
-def create_shipment(
-    db: Session,
-    shipment_data: ShipmentCreate
-):
+def call_inventory(action: str, sku: str, quantity: int) -> httpx.Response:
     """
-    Create a shipment after successfully
-    reserving inventory.
+    Ask the Inventory Service to reserve / release / fulfil stock.
+
+    action: "reserve" | "release" | "fulfil"
+    Raises 503 if the Inventory Service can't be reached.
     """
-
-    # --------------------------------------------------------
-    # 1. Reserve inventory
-    # --------------------------------------------------------
-
     try:
-        response = httpx.patch(
-            f"{INVENTORY_SERVICE_URL}/inventory/sku/"
-            f"{shipment_data.sku}/reserve",
-            json={
-                "quantity": shipment_data.quantity
-            },
+        return httpx.patch(
+            f"{INVENTORY_SERVICE_URL}/inventory/sku/{sku}/{action}",
+            json={"quantity": quantity},
             timeout=5.0
         )
-
     except httpx.RequestError:
         raise HTTPException(
             status_code=503,
             detail="Inventory service unavailable"
         )
 
-    # --------------------------------------------------------
-    # 2. Handle Inventory Service response
-    # --------------------------------------------------------
+
+def ensure_inventory_ok(response: httpx.Response, action: str):
+    """Turn an Inventory Service reply into a clear error for our caller."""
+
+    if response.status_code == 200:
+        return
 
     if response.status_code == 404:
         raise HTTPException(
@@ -66,55 +87,114 @@ def create_shipment(
             detail="Product SKU not found"
         )
 
-    if response.status_code == 400:
+    if response.status_code == 409:
+        messages = {
+            "reserve": "Insufficient inventory",
+            "release": "Not enough reserved stock to release",
+            "fulfil": "Not enough reserved stock to fulfil",
+        }
         raise HTTPException(
-            status_code=400,
-            detail="Insufficient inventory"
+            status_code=409,
+            detail=messages.get(action, "Inventory conflict")
         )
 
-    if response.status_code != 200:
-        raise HTTPException(
-            status_code=502,
-            detail="Inventory service error"
+    raise HTTPException(
+        status_code=502,
+        detail="Inventory service error"
+    )
+
+
+def add_history(db: Session, shipment: Shipment, from_status, to_status):
+    """Write one row to the status history (audit trail)."""
+    db.add(
+        ShipmentStatusHistory(
+            shipment=shipment,
+            from_status=from_status,
+            to_status=to_status
         )
-
-    # --------------------------------------------------------
-    # 3. Generate tracking number
-    # --------------------------------------------------------
-
-    tracking_number = (
-        f"SHP-{uuid4().hex[:8].upper()}"
     )
-
-    # --------------------------------------------------------
-    # 4. Create shipment record
-    # --------------------------------------------------------
-
-    shipment = Shipment(
-        tracking_number=tracking_number,
-        customer_name=shipment_data.customer_name,
-        origin=shipment_data.origin,
-        destination=shipment_data.destination
-    )
-
-    db.add(shipment)
-    db.commit()
-    db.refresh(shipment)
-
-    return shipment
 
 
 # ============================================================
-# GET ALL SHIPMENTS
+# CREATE SHIPMENT  (with SAGA rollback)
+# ============================================================
+
+def create_shipment(
+    db: Session,
+    shipment_data: ShipmentCreate
+):
+    """
+    Two steps across two services:
+      1. Inventory Service reserves the stock.
+      2. We save the shipment in OUR database.
+
+    If step 2 fails, step 1 must be undone, otherwise stock stays
+    reserved for a shipment that doesn't exist.
+    This "do, and undo if a later step fails" idea is the SAGA pattern
+    (like a hotel booking being cancelled automatically when the
+    flight booking fails).
+    """
+
+    # 1. Reserve inventory (in the other service)
+    response = call_inventory(
+        "reserve",
+        shipment_data.sku,
+        shipment_data.quantity
+    )
+    ensure_inventory_ok(response, "reserve")
+
+    # 2. Save the shipment (in our database)
+    try:
+        shipment = Shipment(
+            tracking_number=f"SHP-{uuid4().hex[:8].upper()}",
+            customer_name=shipment_data.customer_name,
+            origin=shipment_data.origin,
+            destination=shipment_data.destination,
+            sku=shipment_data.sku,
+            quantity=shipment_data.quantity,
+            status="CREATED"
+        )
+        db.add(shipment)
+        add_history(db, shipment, None, "CREATED")
+
+        db.commit()
+        db.refresh(shipment)
+        return shipment
+
+    except SQLAlchemyError:
+        db.rollback()
+
+        # COMPENSATING ACTION: give the reserved stock back
+        try:
+            undo = call_inventory(
+                "release",
+                shipment_data.sku,
+                shipment_data.quantity
+            )
+            if undo.status_code != 200:
+                logger.error(
+                    "Saga rollback failed: could not release %s x %s",
+                    shipment_data.quantity, shipment_data.sku
+                )
+        except HTTPException:
+            logger.error(
+                "Saga rollback failed: inventory unreachable for %s",
+                shipment_data.sku
+            )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Could not create shipment; reservation was rolled back"
+        )
+
+
+# ============================================================
+# READ
 # ============================================================
 
 def get_all_shipments(db: Session):
-    return db.query(Shipment).all()
+    return db.query(Shipment).order_by(Shipment.id.desc()).all()
 
-
-# ============================================================
-# GET SHIPMENT BY ID
-# ============================================================
 
 def get_shipment_by_id(
     db: Session,
@@ -124,10 +204,6 @@ def get_shipment_by_id(
         Shipment.id == shipment_id
     ).first()
 
-
-# ============================================================
-# GET SHIPMENT BY TRACKING NUMBER
-# ============================================================
 
 def get_shipment_by_tracking_number(
     db: Session,
@@ -147,17 +223,15 @@ def update_shipment(
     shipment: Shipment,
     shipment_data: ShipmentUpdate
 ):
-    shipment.customer_name = (
-        shipment_data.customer_name
-    )
+    if shipment.status in {"DELIVERED", "CANCELLED"}:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot edit a {shipment.status} shipment"
+        )
 
-    shipment.origin = (
-        shipment_data.origin
-    )
-
-    shipment.destination = (
-        shipment_data.destination
-    )
+    shipment.customer_name = shipment_data.customer_name
+    shipment.origin = shipment_data.origin
+    shipment.destination = shipment_data.destination
 
     db.commit()
     db.refresh(shipment)
@@ -175,48 +249,45 @@ def update_shipment_status(
     status_data: ShipmentStatusUpdate
 ):
     """
-    Update shipment status while enforcing
-    forward-only status transitions.
+    Move a shipment to its next status, following the state machine.
+
+    Stock side effects:
+      CANCELLED -> release reserved stock back to the shelf
+      DELIVERED -> stock leaves the warehouse for good (fulfil)
+
+    We call the Inventory Service FIRST. If it fails, the status
+    does not change, so stock and status never disagree.
     """
 
-    status_order = {
-        "CREATED": 0,
-        "PICKED_UP": 1,
-        "IN_TRANSIT": 2,
-        "OUT_FOR_DELIVERY": 3,
-        "DELIVERED": 4
-    }
-
     current_status = shipment.status
-
-    # Pydantic Enum → string value
     new_status = status_data.status.value
 
-    # --------------------------------------------------------
-    # Same status
-    # --------------------------------------------------------
-
+    # Same status -> nothing to do
     if new_status == current_status:
         return shipment
 
-    # --------------------------------------------------------
-    # Invalid backward transition
-    # --------------------------------------------------------
-
-    if status_order[new_status] < status_order[current_status]:
+    # Is this move allowed?
+    if new_status not in ALLOWED_TRANSITIONS.get(current_status, set()):
         raise HTTPException(
-            status_code=400,
+            status_code=409,
             detail=(
                 f"Invalid status transition: "
                 f"{current_status} -> {new_status}"
             )
         )
 
-    # --------------------------------------------------------
-    # Update status
-    # --------------------------------------------------------
+    # Stock side effects
+    if new_status == "CANCELLED":
+        response = call_inventory("release", shipment.sku, shipment.quantity)
+        ensure_inventory_ok(response, "release")
 
+    elif new_status == "DELIVERED":
+        response = call_inventory("fulfil", shipment.sku, shipment.quantity)
+        ensure_inventory_ok(response, "fulfil")
+
+    # Update status + write history
     shipment.status = new_status
+    add_history(db, shipment, current_status, new_status)
 
     db.commit()
     db.refresh(shipment)
@@ -232,5 +303,23 @@ def delete_shipment(
     db: Session,
     shipment: Shipment
 ):
+    """
+    Only CREATED or CANCELLED shipments can be deleted.
+    A CREATED shipment still holds reserved stock, so release it first.
+    """
+
+    if shipment.status not in DELETABLE_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Cannot delete a {shipment.status} shipment. "
+                f"Only CREATED or CANCELLED shipments can be deleted."
+            )
+        )
+
+    if shipment.status == "CREATED":
+        response = call_inventory("release", shipment.sku, shipment.quantity)
+        ensure_inventory_ok(response, "release")
+
     db.delete(shipment)
     db.commit()

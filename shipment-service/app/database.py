@@ -15,14 +15,27 @@ POSTGRES_HOST = os.getenv("POSTGRES_HOST")
 POSTGRES_PORT = os.getenv("POSTGRES_PORT")
 
 
-DATABASE_URL = (
+# DATABASE_URL can be set directly (used by tests).
+# Otherwise it is built from the POSTGRES_* variables.
+DATABASE_URL = os.getenv("DATABASE_URL") or (
     f"postgresql+psycopg://"
     f"{POSTGRES_USER}:{POSTGRES_PASSWORD}"
     f"@{POSTGRES_HOST}:{POSTGRES_PORT}/{POSTGRES_DB}"
 )
 
 
-engine = create_engine(DATABASE_URL)
+# SQLite (tests only) needs this flag to be used from several threads
+connect_args = (
+    {"check_same_thread": False}
+    if DATABASE_URL.startswith("sqlite")
+    else {}
+)
+
+engine = create_engine(
+    DATABASE_URL,
+    connect_args=connect_args,
+    pool_pre_ping=True  # re-checks a connection before using it
+)
 
 
 SessionLocal = sessionmaker(

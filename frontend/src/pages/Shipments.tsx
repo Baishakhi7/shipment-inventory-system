@@ -18,6 +18,7 @@ const STATUS_OPTIONS = [
   "IN_TRANSIT",
   "OUT_FOR_DELIVERY",
   "DELIVERED",
+  "CANCELLED",
 ];
 
 function Shipments() {
