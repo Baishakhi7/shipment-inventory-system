@@ -1,3 +1,6 @@
+# Values like ${POSTGRES_PASSWORD} are read from the .env file
+# in this folder (not uploaded to GitHub). See .env.example.
+
 services:
 
   postgres:
@@ -5,21 +8,26 @@ services:
     container_name: shipment-postgres
 
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: shipment_db
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: postgres
 
     ports:
       - "5432:5432"
 
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      # Scripts in this folder run ONCE, the first time the
+      # database volume is created. Ours creates one database
+      # per service: inventory_db and shipment_db.
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
 
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d shipment_db"]
+      # -h localhost: only "ready" once the init scripts have finished
+      test: ["CMD-SHELL", "pg_isready -h localhost -U $${POSTGRES_USER}"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
 
 
   inventory-service:
@@ -30,15 +38,21 @@ services:
       - "8001:8001"
 
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: shipment_db
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: inventory_db
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
 
     depends_on:
       postgres:
         condition: service_healthy
+
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
 
   shipment-service:
@@ -49,8 +63,8 @@ services:
       - "8000:8000"
 
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: shipment_db
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
@@ -60,7 +74,13 @@ services:
       postgres:
         condition: service_healthy
       inventory-service:
-        condition: service_started
+        condition: service_healthy
+
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
 
   frontend:

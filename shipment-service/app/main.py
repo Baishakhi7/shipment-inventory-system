@@ -2,12 +2,11 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from fastapi import FastAPI
 
-from app.database import Base, engine
-from app.models.shipment import Shipment, ShipmentStatusHistory  # noqa: F401 (registers tables)
 from app.routers.shipments import router as shipment_router
 
 
-Base.metadata.create_all(bind=engine)
+# Tables are created and updated by Alembic migrations
+# (alembic upgrade head runs when the container starts).
 
 app = FastAPI(
     title="Shipment Tracking API",
