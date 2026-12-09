@@ -108,3 +108,22 @@ class Stock(Base):
     @property
     def available(self) -> int:
         return self.quantity - self.reserved_quantity
+
+
+class ProcessedEvent(Base):
+    """
+    Every event the Inventory Worker has already applied.
+
+    Events can arrive twice. Before changing stock, the worker inserts
+    the event_id here - in the SAME transaction as the stock change.
+    event_id is the PRIMARY KEY, so a second insert of the same id fails,
+    and the duplicate is skipped. Stock is changed exactly once.
+    """
+
+    __tablename__ = "processed_events"
+
+    event_id = Column(String, primary_key=True)
+
+    event_type = Column(String, nullable=False)
+
+    processed_at = Column(DateTime(timezone=True), server_default=func.now())

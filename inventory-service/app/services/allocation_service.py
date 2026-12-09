@@ -68,10 +68,14 @@ def _lines_in_lock_order(items, products):
     )
 
 
-def _apply_to_all(db: Session, warehouse_id: int, lines, condition, new_values) -> bool:
+def _apply_to_all(db: Session, warehouse_id: int, lines, condition, new_values, commit=True) -> bool:
     """
     Run one atomic UPDATE per line inside ONE transaction.
     All succeed -> COMMIT -> True.   Any fails -> ROLLBACK -> False.
+
+    commit=False: leave the transaction open so the caller can save
+    something else in the SAME transaction (the event worker records
+    "I processed event X" together with the stock change).
     """
     try:
         for product, quantity in lines:
@@ -87,7 +91,8 @@ def _apply_to_all(db: Session, warehouse_id: int, lines, condition, new_values) 
             if result.rowcount != 1:
                 db.rollback()       # undo the lines already done
                 return False
-        db.commit()
+        if commit:
+            db.commit()
         return True
     except Exception:
         db.rollback()
@@ -159,7 +164,7 @@ def _warehouse_or_error(db: Session, code: str) -> Warehouse:
     return warehouse
 
 
-def release_order(db: Session, warehouse_code: str, items: list[OrderItem]):
+def release_order(db: Session, warehouse_code: str, items: list[OrderItem], commit=True):
     """Order cancelled: put the reserved items back on the shelf."""
     warehouse = _warehouse_or_error(db, warehouse_code)
     lines = _lines_in_lock_order(items, _load_products(db, items))
@@ -168,13 +173,14 @@ def release_order(db: Session, warehouse_code: str, items: list[OrderItem]):
         db, warehouse.id, lines,
         condition=lambda q: Stock.reserved_quantity >= q,
         new_values=lambda q: {"reserved_quantity": Stock.reserved_quantity - q},
+        commit=commit,
     )
     if not ok:
         raise NotEnoughStock()
     return warehouse, lines
 
 
-def fulfil_order(db: Session, warehouse_code: str, items: list[OrderItem]):
+def fulfil_order(db: Session, warehouse_code: str, items: list[OrderItem], commit=True):
     """Order delivered: the reserved items leave the warehouse for good."""
     warehouse = _warehouse_or_error(db, warehouse_code)
     lines = _lines_in_lock_order(items, _load_products(db, items))
@@ -186,6 +192,7 @@ def fulfil_order(db: Session, warehouse_code: str, items: list[OrderItem]):
             "quantity": Stock.quantity - q,
             "reserved_quantity": Stock.reserved_quantity - q,
         },
+        commit=commit,
     )
     if not ok:
         raise NotEnoughStock()

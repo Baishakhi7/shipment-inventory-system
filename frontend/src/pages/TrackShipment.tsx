@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useParams } from "react-router-dom";
 import { shipmentApi } from "../api";
 
 interface HistoryEntry {
@@ -19,14 +20,17 @@ interface Shipment {
 }
 
 function TrackShipment() {
-  const [trackingNumber, setTrackingNumber] = useState("");
+  // Links in emails look like /track/SHP-1234ABCD - read the number from the URL
+  const { trackingNumber: fromUrl } = useParams();
+
+  const [trackingNumber, setTrackingNumber] = useState(fromUrl ?? "");
   const [shipment, setShipment] = useState<Shipment | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  const trackShipment = async () => {
-    if (!trackingNumber.trim()) {
+  const trackShipment = async (number: string = trackingNumber) => {
+    if (!number.trim()) {
       setError("Please enter a tracking number.");
       return;
     }
@@ -40,7 +44,7 @@ function TrackShipment() {
 
       // Ask the backend for THIS tracking number only.
       // (Public endpoint - works without logging in.)
-      const code = encodeURIComponent(trackingNumber.trim().toUpperCase());
+      const code = encodeURIComponent(number.trim().toUpperCase());
 
       const [details, timeline] = await Promise.all([
         shipmentApi.get(`/shipments/track/${code}`),
@@ -59,6 +63,13 @@ function TrackShipment() {
       setLoading(false);
     }
   };
+
+  // Opened from a link -> search straight away
+  useEffect(() => {
+    if (fromUrl) {
+      trackShipment(fromUrl);
+    }
+  }, [fromUrl]);
 
   return (
     <div className="dashboard">
@@ -97,7 +108,7 @@ function TrackShipment() {
           />
 
           <button
-            onClick={trackShipment}
+            onClick={() => trackShipment()}
             disabled={loading}
             style={{
               padding: "12px 24px",

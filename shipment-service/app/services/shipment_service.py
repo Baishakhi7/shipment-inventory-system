@@ -8,6 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, service_token
+from app.events import add_event
 from app.models.shipment import Shipment, ShipmentItem, ShipmentStatusHistory
 from app.schemas.shipment import (
     ShipmentCreate,
@@ -187,9 +188,11 @@ def create_shipment(
     if is_customer(user):
         customer_id = int(user.id)
         customer_name = user.name or shipment_data.customer_name
+        customer_email = user.email
     else:
         customer_id = shipment_data.customer_id
         customer_name = shipment_data.customer_name
+        customer_email = shipment_data.customer_email
 
     # 1. Reserve ALL items at ONE warehouse (the Inventory Service picks it)
     response = call_inventory("reserve", {
@@ -207,6 +210,7 @@ def create_shipment(
             tracking_number=f"SHP-{uuid4().hex[:8].upper()}",
             customer_name=customer_name,
             customer_id=customer_id,
+            customer_email=customer_email,
             origin=warehouse["city"],
             destination=shipment_data.destination,
             warehouse_code=warehouse["code"],
@@ -222,6 +226,7 @@ def create_shipment(
         )
         db.add(shipment)
         add_history(db, shipment, None, "CREATED")
+        add_event(db, "shipment.created", shipment)   # same transaction
 
         db.commit()
         db.refresh(shipment)
@@ -310,22 +315,6 @@ def update_shipment(
 
 
 # ============================================================
-# STOCK HELPERS FOR AN EXISTING SHIPMENT
-# ============================================================
-
-def stock_payload(shipment: Shipment) -> dict:
-    return {
-        "warehouse_code": shipment.warehouse_code,
-        "items": items_payload(shipment.items),
-    }
-
-
-def release_stock(shipment: Shipment):
-    response = call_inventory("release", stock_payload(shipment))
-    ensure_inventory_ok(response, "release")
-
-
-# ============================================================
 # UPDATE SHIPMENT STATUS
 # ============================================================
 
@@ -338,12 +327,14 @@ def update_shipment_status(
     """
     Move a shipment to its next status, following the state machine.
 
-    Stock side effects:
-      CANCELLED -> release reserved stock back to the shelf
-      DELIVERED -> stock leaves the warehouse for good (fulfil)
+    Stock side effects now happen ASYNCHRONOUSLY:
+      CANCELLED -> Inventory Worker releases the reserved stock
+      DELIVERED -> Inventory Worker removes the stock for good (fulfil)
 
-    We call the Inventory Service FIRST. If it fails, the status
-    does not change, so stock and status never disagree.
+    We don't call the Inventory Service here any more. We save the new
+    status AND a "shipment.status_changed" event in ONE transaction
+    (outbox pattern). The event reaches inventory through Redis - even
+    if inventory is down right now, it catches up when it's back.
     """
 
     current_status = shipment.status
@@ -370,17 +361,16 @@ def update_shipment_status(
             )
         )
 
-    # Stock side effects
-    if new_status == "CANCELLED":
-        release_stock(shipment)
-
-    elif new_status == "DELIVERED":
-        response = call_inventory("fulfil", stock_payload(shipment))
-        ensure_inventory_ok(response, "fulfil")
-
-    # Update status + write history
+    # Status + history + event: all saved together, or none
     shipment.status = new_status
     add_history(db, shipment, current_status, new_status)
+    add_event(
+        db,
+        "shipment.status_changed",
+        shipment,
+        from_status=current_status,
+        to_status=new_status,
+    )
 
     db.commit()
     db.refresh(shipment)
@@ -398,7 +388,8 @@ def delete_shipment(
 ):
     """
     Only CREATED or CANCELLED shipments can be deleted.
-    A CREATED shipment still holds reserved stock, so release it first.
+    A CREATED shipment still holds reserved stock; the
+    "shipment.deleted" event tells the Inventory Worker to release it.
     """
 
     if shipment.status not in DELETABLE_STATUSES:
@@ -410,8 +401,6 @@ def delete_shipment(
             )
         )
 
-    if shipment.status == "CREATED":
-        release_stock(shipment)
-
+    add_event(db, "shipment.deleted", shipment)
     db.delete(shipment)
     db.commit()

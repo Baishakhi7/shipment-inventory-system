@@ -33,19 +33,19 @@ def fresh_database():
     yield
 
 
-def token_for(role, sub="1", name=None):
+def token_for(role, sub="1", name=None, email=None):
     """Make a real signed token, exactly like the Auth Service would."""
     now = datetime.now(timezone.utc)
     return jwt.encode(
-        {"sub": str(sub), "role": role, "name": name or role.title(),
+        {"sub": str(sub), "role": role, "name": name or role.title(), "email": email,
          "iss": "shiptrack-auth", "iat": now, "exp": now + timedelta(minutes=5)},
         os.environ["JWT_SECRET"],
         algorithm="HS256",
     )
 
 
-def headers_for(role, sub="1", name=None):
-    return {"Authorization": f"Bearer {token_for(role, sub, name)}"}
+def headers_for(role, sub="1", name=None, email=None):
+    return {"Authorization": f"Bearer {token_for(role, sub, name, email)}"}
 
 
 @pytest.fixture

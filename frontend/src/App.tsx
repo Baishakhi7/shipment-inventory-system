@@ -27,6 +27,14 @@ function AppRoutes() {
             </div>
           }
         />
+        <Route
+          path="/track/:trackingNumber"
+          element={
+            <div style={{ maxWidth: 900, margin: "0 auto" }}>
+              <TrackShipment />
+            </div>
+          }
+        />
         <Route path="*" element={<Login />} />
       </Routes>
     );
@@ -48,6 +56,7 @@ function AppRoutes() {
             <Route path="/" element={staff ? <Dashboard /> : <Navigate to={home} replace />} />
             <Route path="/shipments" element={<Shipments />} />
             <Route path="/track" element={<TrackShipment />} />
+            <Route path="/track/:trackingNumber" element={<TrackShipment />} />
             <Route path="/inventory" element={staff ? <Inventory /> : <Navigate to={home} replace />} />
             <Route path="/users" element={user.role === "admin" ? <Users /> : <Navigate to={home} replace />} />
             <Route path="*" element={<Navigate to={home} replace />} />

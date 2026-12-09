@@ -31,6 +31,31 @@ services:
       retries: 10
 
 
+  # Message queue (Redis Streams). appendonly = write every change to
+  # disk, so queued events survive a restart. No port is published:
+  # only the containers on this network can reach it.
+  redis:
+    image: redis:7-alpine
+    container_name: shiptrack-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+
+  # A fake email inbox for development. Open http://localhost:8025
+  # to read every email the system sends.
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: shiptrack-mailpit
+    ports:
+      - "8025:8025"
+
+
   auth-service:
     build: ./auth-service
     container_name: auth-api
@@ -114,6 +139,73 @@ services:
       retries: 10
 
 
+  # Sends saved outbox events to Redis (same code as shipment-service,
+  # different command)
+  shipment-outbox:
+    build: ./shipment-service
+    container_name: shipment-outbox
+    command: ["python", "-m", "app.outbox_relay"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: shipment_db
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      JWT_SECRET: ${JWT_SECRET:?Add JWT_SECRET to your .env file}
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      shipment-service:
+        condition: service_healthy     # its migrations have run
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+
+  # Updates stock when shipments are delivered / cancelled
+  inventory-worker:
+    build: ./inventory-service
+    container_name: inventory-worker
+    command: ["python", "-m", "app.worker"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: inventory_db
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      JWT_SECRET: ${JWT_SECRET:?Add JWT_SECRET to your .env file}
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      inventory-service:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+
+  # Emails customers about every step of their order
+  notification-worker:
+    build: ./notification-service
+    container_name: notification-worker
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: notification_db
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      REDIS_URL: redis://redis:6379/0
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      FRONTEND_URL: http://localhost:5173
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    restart: unless-stopped
+
+
   frontend:
     build: ./frontend
     container_name: shipment-frontend
@@ -129,3 +221,4 @@ services:
 
 volumes:
   postgres_data:
+  redis_data:

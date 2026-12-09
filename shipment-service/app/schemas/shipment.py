@@ -27,6 +27,10 @@ class ShipmentCreate(BaseModel):
     destination: str = Field(min_length=1)
     items: list[ItemIn] = Field(min_length=1, max_length=20)
 
+    # Only used when STAFF create a shipment for someone: where to send
+    # status emails. Customers' own email comes from their login.
+    customer_email: str | None = Field(default=None, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
     # Only used when STAFF create a shipment for an existing customer.
     # For customers it's ignored - we take their id from their token.
     customer_id: int | None = None

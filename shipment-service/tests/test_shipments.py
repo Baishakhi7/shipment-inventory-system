@@ -1,7 +1,22 @@
+import json
+
 import pytest
+
+from app.database import SessionLocal
+from app.models.shipment import OutboxEvent
 
 from app.services import shipment_service
 from tests.conftest import NEW_SHIPMENT
+
+
+def outbox():
+    """All events waiting in the outbox, oldest first, as dicts."""
+    db = SessionLocal()
+    try:
+        rows = db.query(OutboxEvent).order_by(OutboxEvent.id).all()
+        return [json.loads(row.payload) for row in rows]
+    finally:
+        db.close()
 
 
 def move(client, shipment_id, status):
@@ -82,6 +97,8 @@ def test_saga_rollback_releases_stock_if_saving_fails(client, inventory, monkeyp
 
     assert response.status_code == 500
     assert inventory.actions() == ["reserve", "release"]   # reserved, then undone
+    # The failed shipment's "created" event was rolled back with it
+    assert [e["event_type"] for e in outbox()] == ["shipment.created"]
     assert inventory.calls[1][1] == {                        # ALL items released, at HYD
         "warehouse_code": "HYD",
         "items": [{"sku": "PHN-CASE", "quantity": 2}, {"sku": "CHG-USB", "quantity": 1}],
@@ -91,12 +108,20 @@ def test_saga_rollback_releases_stock_if_saving_fails(client, inventory, monkeyp
 
 # ---------------- state machine ----------------
 
-def test_full_happy_path_fulfils_stock_once(client, inventory, shipment):
+def test_full_happy_path_emits_one_event_per_step(client, inventory, shipment):
     for status in ["PICKED_UP", "IN_TRANSIT", "OUT_FOR_DELIVERY", "DELIVERED"]:
         assert move(client, shipment["id"], status).status_code == 200
 
-    assert inventory.actions() == ["reserve", "fulfil"]
-    assert inventory.calls[1][1]["warehouse_code"] == "HYD"
+    # Inventory is NOT called synchronously any more - only the reserve
+    assert inventory.actions() == ["reserve"]
+
+    events = outbox()
+    assert [e["event_type"] for e in events] == ["shipment.created"] + ["shipment.status_changed"] * 4
+    delivered = events[-1]
+    assert (delivered["from_status"], delivered["to_status"]) == ("OUT_FOR_DELIVERY", "DELIVERED")
+    assert delivered["shipment"]["warehouse_code"] == "HYD"
+    assert [i["sku"] for i in delivered["shipment"]["items"]] == ["PHN-CASE", "CHG-USB"]
+    assert len({e["event_id"] for e in events}) == 5          # every event has its own id
 
     history = client.get(f"/shipments/{shipment['id']}/history").json()
     assert [h["to_status"] for h in history] == [
@@ -118,13 +143,13 @@ def test_cannot_go_backwards(client, inventory, shipment):
 
 def test_same_status_is_a_no_op(client, inventory, shipment):
     assert move(client, shipment["id"], "CREATED").status_code == 200
-    assert inventory.actions() == ["reserve"]
+    assert [e["event_type"] for e in outbox()] == ["shipment.created"]
 
 
-def test_cancel_releases_stock_and_is_final(client, inventory, shipment):
+def test_cancel_emits_event_and_is_final(client, inventory, shipment):
     response = move(client, shipment["id"], "CANCELLED")
     assert response.status_code == 200
-    assert inventory.actions() == ["reserve", "release"]
+    assert outbox()[-1]["to_status"] == "CANCELLED"
 
     assert move(client, shipment["id"], "PICKED_UP").status_code == 409
 
@@ -135,10 +160,12 @@ def test_cannot_cancel_once_in_transit(client, inventory, shipment):
     assert move(client, shipment["id"], "CANCELLED").status_code == 409
 
 
-def test_status_unchanged_if_inventory_fails(client, inventory, shipment):
+def test_status_changes_even_when_inventory_is_down(client, inventory, shipment):
+    """The big win of events: delivery works while inventory is offline."""
     inventory.down = True
-    assert move(client, shipment["id"], "CANCELLED").status_code == 503
-    assert client.get(f"/shipments/{shipment['id']}").json()["status"] == "CREATED"
+    for status in ["PICKED_UP", "IN_TRANSIT", "OUT_FOR_DELIVERY", "DELIVERED"]:
+        assert move(client, shipment["id"], status).status_code == 200
+    assert outbox()[-1]["to_status"] == "DELIVERED"   # waiting for the inventory worker
 
 
 def test_unknown_status_rejected(client, inventory, shipment):
@@ -157,9 +184,11 @@ def test_cannot_edit_delivered_shipment(client, inventory, shipment):
     assert response.status_code == 409
 
 
-def test_delete_created_shipment_releases_stock(client, inventory, shipment):
+def test_delete_created_shipment_emits_event(client, inventory, shipment):
     assert client.delete(f"/shipments/{shipment['id']}").status_code == 204
-    assert inventory.actions() == ["reserve", "release"]
+    deleted = outbox()[-1]
+    assert deleted["event_type"] == "shipment.deleted"
+    assert deleted["shipment"]["status"] == "CREATED"   # tells inventory to release
 
 
 def test_cannot_delete_shipment_on_the_road(client, inventory, shipment):
@@ -179,6 +208,7 @@ def test_track_by_tracking_number(client, inventory, shipment):
 from tests.conftest import headers_for  # noqa: E402
 
 RIYA = headers_for("customer", sub="7", name="Riya Sharma")
+RIYA_WITH_EMAIL = headers_for("customer", sub="7", name="Riya Sharma", email="riya@mail.com")
 AMIT = headers_for("customer", sub="8", name="Amit")
 STAFF = headers_for("staff", sub="50")
 
@@ -190,6 +220,18 @@ def test_no_token_is_401(anonymous):
 
 def test_inventory_is_called_with_service_token(client, inventory, shipment):
     assert inventory.roles_seen == ["service"]
+
+
+def test_customer_email_comes_from_login(client, inventory):
+    from tests.conftest import token_for  # noqa: F401
+    created = client.post("/shipments/", headers=RIYA_WITH_EMAIL, json=NEW_SHIPMENT).json()
+    assert outbox()[-1]["shipment"]["customer_email"] == "riya@mail.com"
+    assert created["customer_id"] == 7
+
+
+def test_staff_can_set_customer_email(client, inventory):
+    client.post("/shipments/", headers=STAFF, json={**NEW_SHIPMENT, "customer_email": "amit@mail.com"})
+    assert outbox()[-1]["shipment"]["customer_email"] == "amit@mail.com"
 
 
 def test_customer_orders_for_themselves(client, inventory):

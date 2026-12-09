@@ -1,4 +1,4 @@
-from sqlalchemy import CheckConstraint, Column, Integer, String, DateTime, ForeignKey
+from sqlalchemy import CheckConstraint, Column, Integer, String, DateTime, ForeignKey, Text
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 
@@ -24,6 +24,10 @@ class Shipment(Base):
     # staff create for someone without an account.
     # (Added by migration 0002.)
     customer_id = Column(Integer, nullable=True, index=True)
+
+    # Where to email status updates (from the customer's login).
+    # (Added by migration 0004.)
+    customer_email = Column(String, nullable=True)
 
     origin = Column(String, nullable=False)
 
@@ -132,3 +136,39 @@ class ShipmentItem(Base):
     quantity = Column(Integer, nullable=False)
 
     shipment = relationship("Shipment", back_populates="items")
+
+
+class OutboxEvent(Base):
+    """
+    THE OUTBOX PATTERN
+
+    Problem ("dual write"): when a shipment is delivered we must do TWO
+    things - save the new status in our database AND tell other services
+    (send a message to Redis). If we save, then crash before sending,
+    the other services never hear about it. If we send first and the save
+    fails, they hear about something that never happened.
+
+    Fix: we don't send directly. We write the message into THIS table in
+    the SAME database transaction as the status change. Both are saved,
+    or neither is. A separate process (app/outbox_relay.py) reads this
+    table and sends the messages to Redis, then marks them published.
+
+    If Redis is down, events simply wait here until it's back.
+    """
+
+    __tablename__ = "outbox_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    # Unique id of the event itself; consumers use it to spot duplicates
+    event_id = Column(String, unique=True, nullable=False, index=True)
+
+    event_type = Column(String, nullable=False)
+
+    # The full event as JSON text
+    payload = Column(Text, nullable=False)
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    # NULL = not sent yet
+    published_at = Column(DateTime(timezone=True), nullable=True, index=True)
