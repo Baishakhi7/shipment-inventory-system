@@ -18,6 +18,7 @@ import logging
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.cache import invalidate_catalogue
 from app.models.inventory import ProcessedEvent
 from app.schemas.inventory import OrderItem
 from app.services.allocation_service import (
@@ -82,6 +83,7 @@ def handle_shipment_event(db: Session, event: dict) -> str:
         )
 
     db.commit()
+    invalidate_catalogue()
     logger.info(
         "%s %s at %s",
         action.__name__, shipment.get("tracking_number"), shipment["warehouse_code"],

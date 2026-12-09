@@ -26,6 +26,14 @@ from app.main import app  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
+def clear_cache():
+    """No cached catalogue left over from another test."""
+    from app import cache
+    cache.invalidate_catalogue()
+    yield
+
+
+@pytest.fixture(autouse=True)
 def fresh_database():
     """Every test starts with empty tables."""
     Base.metadata.drop_all(bind=engine)

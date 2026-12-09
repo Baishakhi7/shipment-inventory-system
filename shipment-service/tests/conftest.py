@@ -27,6 +27,16 @@ from app.services import shipment_service  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
+def clear_rate_limits():
+    from app import rate_limit
+    r = rate_limit.get_client()
+    if r is not None:
+        for key in r.scan_iter("ratelimit:*"):
+            r.delete(key)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def fresh_database():
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)

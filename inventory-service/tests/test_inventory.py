@@ -126,3 +126,11 @@ def test_forged_token_rejected(client):
 
 def test_health_is_public(anonymous):
     assert anonymous.get("/health").status_code == 200
+
+
+def test_low_stock(client, phone_case):
+    add_stock(client, "CHG-USB", "USB Charger", "HYD", 3)
+    client.post("/allocations/reserve", json={"items": [{"sku": "PHN-CASE", "quantity": 6}]})
+    low = client.get("/inventory/low-stock?threshold=4").json()
+    assert [(r["sku"], r["available"]) for r in low] == [("CHG-USB", 3), ("PHN-CASE", 4)]
+    assert client.get("/inventory/low-stock?threshold=2").json() == []

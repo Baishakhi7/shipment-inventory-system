@@ -15,7 +15,6 @@ AT-LEAST-ONCE DELIVERY: if the relay crashes after sending to Redis but
 before marking the row published, it sends that event again after a
 restart. That's why every consumer ignores event_ids it has already seen.
 """
-import json
 import logging
 import os
 import time

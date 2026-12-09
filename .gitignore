@@ -29,6 +29,8 @@ htmlcov/
 
 # Database backups
 *.sql
+# ...but DO keep the database setup script
+!postgres/init/*.sql
 
 # Test databases
 *.db

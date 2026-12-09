@@ -1,0 +1,7 @@
+# Python linter settings (used by CI: "ruff check .")
+# E9 = syntax errors, F = real bugs like unused imports or undefined names
+target-version = "py312"
+extend-exclude = ["**/migrations/versions/*", "frontend"]
+
+[lint]
+select = ["E9", "F"]

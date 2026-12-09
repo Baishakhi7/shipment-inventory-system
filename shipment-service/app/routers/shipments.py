@@ -3,6 +3,7 @@ from typing import List
 from fastapi import APIRouter, Depends, status, HTTPException
 from sqlalchemy.orm import Session
 
+from app import rate_limit
 from app.auth import CurrentUser, require_roles
 from app.database import SessionLocal
 from app.models.shipment import Shipment
@@ -42,6 +43,11 @@ router = APIRouter(
 # anyone   -> public tracking by tracking number (limited details)
 
 ANY_USER = require_roles("admin", "staff", "customer")
+
+# At most 30 new orders per user per minute (stops scripts/bots
+# from reserving all the stock)
+ORDER_LIMIT = 30
+ORDER_WINDOW_SECONDS = 60
 STAFF = require_roles("admin", "staff")
 ADMIN = require_roles("admin")
 
@@ -97,6 +103,10 @@ def create_new_shipment(
     db: Session = Depends(get_db),
     user: CurrentUser = Depends(ANY_USER)
 ):
+    rate_limit.hit(
+        "create-shipment", user.id, ORDER_LIMIT, ORDER_WINDOW_SECONDS,
+        "Too many orders in a short time, please wait a minute",
+    )
     return create_shipment(db, shipment, user)
 
 

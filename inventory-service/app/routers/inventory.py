@@ -20,6 +20,7 @@ from app.services.inventory_service import (
     get_stock,
     get_warehouse_by_code,
     list_stock,
+    low_stock,
     set_quantity,
     stock_to_dict,
 )
@@ -63,6 +64,16 @@ def create_inventory(
             detail=f"{data.sku} is already stocked in {warehouse.code} - use add-stock instead",
         )
     return stock_to_dict(stock)
+
+
+# LOW STOCK ALERTS (keep this BEFORE /{stock_id})
+@router.get("/low-stock", response_model=List[StockResponse])
+def get_low_stock(
+    threshold: int = 5,
+    db: Session = Depends(get_db),
+    _user: CurrentUser = Depends(STAFF),
+):
+    return low_stock(db, threshold)
 
 
 @router.get("/{stock_id}", response_model=StockResponse)

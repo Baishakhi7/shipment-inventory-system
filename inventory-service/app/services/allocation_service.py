@@ -30,6 +30,7 @@ WHY ITEMS ARE ALWAYS LOCKED IN THE SAME ORDER (deadlocks)
 from sqlalchemy import case, update
 from sqlalchemy.orm import Session
 
+from app.cache import invalidate_catalogue
 from app.models.inventory import Product, Stock, Warehouse
 from app.schemas.inventory import OrderItem
 
@@ -93,6 +94,7 @@ def _apply_to_all(db: Session, warehouse_id: int, lines, condition, new_values, 
                 return False
         if commit:
             db.commit()
+            invalidate_catalogue()
         return True
     except Exception:
         db.rollback()

@@ -73,3 +73,19 @@ def test_relay_with_real_redis(client, inventory, shipment):
     finally:
         outbox_relay.STREAM = old
         r.delete(stream)
+
+
+@pytest.mark.skipif(not os.getenv("REDIS_URL"), reason="needs a real Redis (set REDIS_URL)")
+def test_order_rate_limit_per_user(client, inventory, monkeypatch):
+    from app.routers import shipments as router
+    from tests.conftest import headers_for
+    monkeypatch.setattr(router, "ORDER_LIMIT", 3)
+    riya = headers_for("customer", sub="7")
+    for _ in range(3):
+        assert client.post("/shipments/", headers=riya, json=NEW_SHIPMENT).status_code == 201
+    blocked = client.post("/shipments/", headers=riya, json=NEW_SHIPMENT)
+    assert blocked.status_code == 429
+    assert "Retry-After" in blocked.headers
+    # a different customer is not affected
+    assert client.post("/shipments/", headers=headers_for("customer", sub="8"),
+                       json=NEW_SHIPMENT).status_code == 201

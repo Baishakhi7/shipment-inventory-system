@@ -2,6 +2,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from fastapi import FastAPI
 
+from app.routers.analytics import router as analytics_router
 from app.routers.shipments import router as shipment_router
 
 
@@ -33,3 +34,4 @@ def health_check():
 
 
 app.include_router(shipment_router)
+app.include_router(analytics_router)

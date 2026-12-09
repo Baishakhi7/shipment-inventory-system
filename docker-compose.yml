@@ -72,9 +72,12 @@ services:
       JWT_SECRET: ${JWT_SECRET:?Add JWT_SECRET to your .env file}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@shiptrack.local}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Add ADMIN_PASSWORD to your .env file}
+      REDIS_URL: redis://redis:6379/0
 
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
     healthcheck:
@@ -98,9 +101,12 @@ services:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       JWT_SECRET: ${JWT_SECRET:?Add JWT_SECRET to your .env file}
+      REDIS_URL: redis://redis:6379/0
 
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
     healthcheck:
@@ -125,9 +131,12 @@ services:
       POSTGRES_PORT: 5432
       INVENTORY_SERVICE_URL: http://inventory-service:8001
       JWT_SECRET: ${JWT_SECRET:?Add JWT_SECRET to your .env file}
+      REDIS_URL: redis://redis:6379/0
 
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       inventory-service:
         condition: service_healthy

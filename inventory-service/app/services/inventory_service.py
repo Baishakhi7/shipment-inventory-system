@@ -6,6 +6,7 @@ Stock management: warehouses, products and stock rows.
 from sqlalchemy import func, update
 from sqlalchemy.orm import Session, joinedload
 
+from app.cache import invalidate_catalogue
 from app.models.inventory import Product, Stock, Warehouse
 from app.schemas.inventory import StockCreate, WarehouseCreate, WarehouseUpdate
 
@@ -23,6 +24,7 @@ def _atomic_update(db: Session, *conditions, **new_values) -> bool:
         .values(**new_values)
     )
     db.commit()
+    invalidate_catalogue()
     return result.rowcount == 1
 
 
@@ -119,6 +121,18 @@ def list_stock(db: Session, warehouse_code: str | None = None):
     return [stock_to_dict(s) for s in rows]
 
 
+def low_stock(db: Session, threshold: int):
+    """Stock lines whose FREE quantity is at or below the threshold - time to restock."""
+    rows = (
+        db.query(Stock)
+        .options(joinedload(Stock.product), joinedload(Stock.warehouse))
+        .filter(Stock.quantity - Stock.reserved_quantity <= threshold)
+        .order_by(Stock.quantity - Stock.reserved_quantity)
+        .all()
+    )
+    return [stock_to_dict(s) for s in rows]
+
+
 def get_stock(db: Session, stock_id: int):
     return db.get(Stock, stock_id)
 
@@ -151,6 +165,7 @@ def create_stock(db: Session, data: StockCreate, warehouse: Warehouse):
     stock = Stock(product=product, warehouse=warehouse, quantity=data.quantity)
     db.add(stock)
     db.commit()
+    invalidate_catalogue()
     db.refresh(stock)
     return stock
 
@@ -180,3 +195,4 @@ def set_quantity(db: Session, stock: Stock, quantity: int):
 def delete_stock(db: Session, stock: Stock):
     db.delete(stock)
     db.commit()
+    invalidate_catalogue()
