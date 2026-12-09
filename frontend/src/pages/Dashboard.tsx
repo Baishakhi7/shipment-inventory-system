@@ -59,7 +59,8 @@ function Dashboard() {
 
   const totalShipments = shipments.length;
 
-  const totalProducts = inventory.length;
+  // Stock rows are per warehouse, so count each SKU once
+  const totalProducts = new Set(inventory.map((item) => item.sku)).size;
 
   // Available stock = total quantity - reserved quantity
   const availableStock = inventory.reduce(

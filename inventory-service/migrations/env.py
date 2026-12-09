@@ -21,7 +21,7 @@ from sqlalchemy import engine_from_config, pool
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from app.database import Base, DATABASE_URL  # noqa: E402
-from app.models.inventory import Inventory  # noqa: E402,F401  (registers the tables on Base)
+from app.models.inventory import Product, Stock, Warehouse  # noqa: E402,F401  (registers the tables on Base)
 
 config = context.config
 config.set_main_option("sqlalchemy.url", DATABASE_URL.replace("%", "%%"))

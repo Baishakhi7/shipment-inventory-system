@@ -1,15 +1,37 @@
 import { useEffect, useState } from "react";
-import { inventoryApi } from "../api";
+import { errorMessage, inventoryApi } from "../api";
+import { useAuth } from "../auth";
 
+// One row = one product in one warehouse
 interface InventoryItem {
   id: number;
   sku: string;
   product_name: string;
+  warehouse_code: string;
+  warehouse_city: string;
   quantity: number;
   reserved_quantity: number;
 }
 
+interface Warehouse {
+  id: number;
+  code: string;
+  name: string;
+  city: string;
+}
+
 function Inventory() {
+  const { user } = useAuth();
+  const isAdmin = user?.role === "admin";
+
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [warehouseFilter, setWarehouseFilter] = useState("");
+  const [warehouseCode, setWarehouseCode] = useState("");
+
+  const [showWarehouseForm, setShowWarehouseForm] = useState(false);
+  const [newCode, setNewCode] = useState("");
+  const [newName, setNewName] = useState("");
+  const [newCity, setNewCity] = useState("");
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -27,11 +49,15 @@ function Inventory() {
     try {
       setError("");
 
-      const response = await inventoryApi.get(
-        "/inventory/"
-      );
+      const [stockResponse, warehouseResponse] = await Promise.all([
+        inventoryApi.get("/inventory/", {
+          params: { warehouse: warehouseFilter || undefined },
+        }),
+        inventoryApi.get("/warehouses/"),
+      ]);
 
-      setItems(response.data);
+      setItems(stockResponse.data);
+      setWarehouses(warehouseResponse.data);
     } catch (error) {
       setError("Unable to load inventory.");
     } finally {
@@ -41,7 +67,26 @@ function Inventory() {
 
   useEffect(() => {
     fetchInventory();
-  }, []);
+  }, [warehouseFilter]);
+
+  const handleAddWarehouse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      setError("");
+      await inventoryApi.post("/warehouses/", {
+        code: newCode.trim(),
+        name: newName.trim(),
+        city: newCity.trim(),
+      });
+      setNewCode("");
+      setNewName("");
+      setNewCity("");
+      setShowWarehouseForm(false);
+      await fetchInventory();
+    } catch (error) {
+      setError(errorMessage(error, "Unable to add warehouse."));
+    }
+  };
 
   const handleAddInventory = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -52,6 +97,7 @@ function Inventory() {
       await inventoryApi.post("/inventory/", {
         sku: sku.trim(),
         product_name: productName.trim(),
+        warehouse_code: warehouseCode || warehouses[0]?.code || "",
         quantity: Number(quantity),
       });
 
@@ -122,15 +168,29 @@ function Inventory() {
           <p>Manage product stock and availability</p>
         </div>
 
-        <button
-          onClick={() => {
-            setShowAddForm(!showAddForm);
-            setError("");
-          }}
-          style={addInventoryButton}
-        >
-          {showAddForm ? "Cancel" : "+ Add Inventory"}
-        </button>
+        {/* Only admins can add products / warehouses (the API enforces it too) */}
+        {isAdmin && (
+          <div style={{ display: "flex", gap: "10px" }}>
+            <button
+              onClick={() => {
+                setShowWarehouseForm(!showWarehouseForm);
+                setError("");
+              }}
+              style={{ ...addInventoryButton, background: "white", color: "#4338ca", border: "1px solid #c7d2fe" }}
+            >
+              {showWarehouseForm ? "Cancel" : "+ Add Warehouse"}
+            </button>
+            <button
+              onClick={() => {
+                setShowAddForm(!showAddForm);
+                setError("");
+              }}
+              style={addInventoryButton}
+            >
+              {showAddForm ? "Cancel" : "+ Add Inventory"}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* ERROR */}
@@ -149,6 +209,53 @@ function Inventory() {
         </div>
       )}
 
+      {/* ADD WAREHOUSE FORM */}
+      {showWarehouseForm && (
+        <div style={formCard}>
+          <h2 style={{ marginTop: 0, marginBottom: "20px" }}>Add Warehouse</h2>
+          <form onSubmit={handleAddWarehouse}>
+            <div style={{ display: "grid", gridTemplateColumns: "0.6fr 1.5fr 1fr", gap: "18px" }}>
+              <div>
+                <label style={labelStyle}>Code</label>
+                <input placeholder="PUN" value={newCode} onChange={(e) => setNewCode(e.target.value)} required style={inputStyle} />
+              </div>
+              <div>
+                <label style={labelStyle}>Name</label>
+                <input placeholder="Pune Hub" value={newName} onChange={(e) => setNewName(e.target.value)} required style={inputStyle} />
+              </div>
+              <div>
+                <label style={labelStyle}>City</label>
+                <input placeholder="Pune" value={newCity} onChange={(e) => setNewCity(e.target.value)} required style={inputStyle} />
+              </div>
+            </div>
+            <div style={{ marginTop: "20px" }}>
+              <button type="submit" style={primaryButton}>Add Warehouse</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* WAREHOUSE FILTER */}
+      <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "20px" }}>
+        {[{ code: "", city: "All warehouses" }, ...warehouses].map((w) => (
+          <button
+            key={w.code || "all"}
+            onClick={() => setWarehouseFilter(w.code)}
+            style={{
+              padding: "8px 14px",
+              borderRadius: "20px",
+              border: "1px solid #c7d2fe",
+              background: warehouseFilter === w.code ? "#4338ca" : "white",
+              color: warehouseFilter === w.code ? "white" : "#4338ca",
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            {w.code ? `${w.code} · ${w.city}` : w.city}
+          </button>
+        ))}
+      </div>
+
       {/* ADD INVENTORY FORM */}
       {showAddForm && (
         <div style={formCard}>
@@ -160,7 +267,7 @@ function Inventory() {
             <div
               style={{
                 display: "grid",
-                gridTemplateColumns: "1fr 1.5fr 1fr",
+                gridTemplateColumns: "1fr 1.5fr 1fr 1fr",
                 gap: "18px",
               }}
             >
@@ -190,6 +297,23 @@ function Inventory() {
                   required
                   style={inputStyle}
                 />
+              </div>
+
+              <div>
+                <label style={labelStyle}>Warehouse</label>
+                <select
+                  value={warehouseCode || warehouses[0]?.code || ""}
+                  onChange={(e) => setWarehouseCode(e.target.value)}
+                  required
+                  style={inputStyle}
+                >
+                  {warehouses.length === 0 && <option value="">Add a warehouse first</option>}
+                  {warehouses.map((w) => (
+                    <option key={w.code} value={w.code}>
+                      {w.code} · {w.city}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div>
@@ -240,7 +364,8 @@ function Inventory() {
               fontSize: "14px",
             }}
           >
-            {items.length} products in inventory
+            {items.length} stock {items.length === 1 ? "line" : "lines"}
+            {warehouseFilter ? ` in ${warehouseFilter}` : " across all warehouses"}
           </p>
         </div>
 
@@ -293,6 +418,9 @@ function Inventory() {
                       }}
                     >
                       {item.product_name}
+                      <div style={{ fontSize: "12px", color: "#64748b", fontWeight: 400, marginTop: "3px" }}>
+                        {item.warehouse_code} · {item.warehouse_city}
+                      </div>
                     </span>
 
                     {/* AVAILABLE */}

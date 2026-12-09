@@ -1,6 +1,25 @@
 import { useEffect, useState } from "react";
-import { shipmentApi } from "../api";
+import { inventoryApi, shipmentApi } from "../api";
 import { isStaff, useAuth } from "../auth";
+
+interface ShipmentItem {
+  sku: string;
+  product_name: string | null;
+  quantity: number;
+}
+
+// A product customers can order (from the Inventory Service catalogue)
+interface Product {
+  sku: string;
+  name: string;
+  available: number;
+}
+
+// One row of the order form
+interface ItemRow {
+  sku: string;
+  quantity: string;
+}
 
 interface Shipment {
   id: number;
@@ -8,6 +27,8 @@ interface Shipment {
   customer_name: string;
   origin: string;
   destination: string;
+  warehouse_code: string | null;
+  items: ShipmentItem[];
   status: string;
   created_at: string;
   updated_at: string | null;
@@ -38,21 +59,39 @@ function Shipments() {
   const [creating, setCreating] = useState(false);
 
   const [customerName, setCustomerName] = useState("");
-  const [origin, setOrigin] = useState("");
+  const [products, setProducts] = useState<Product[]>([]);
+  const [itemRows, setItemRows] = useState<ItemRow[]>([{ sku: "", quantity: "1" }]);
   const [destination, setDestination] = useState("");
-  const [sku, setSku] = useState("");
-  const [quantity, setQuantity] = useState("");
 
   // Edit shipment state
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editCustomerName, setEditCustomerName] = useState("");
-  const [editOrigin, setEditOrigin] = useState("");
   const [editDestination, setEditDestination] = useState("");
   const [updating, setUpdating] = useState(false);
 
   useEffect(() => {
     fetchShipments();
   }, []);
+
+  // Load the product catalogue for the order form
+  useEffect(() => {
+    if (!showForm) return;
+    inventoryApi
+      .get("/products/")
+      .then((response) => setProducts(response.data))
+      .catch(() => setError("Unable to load products."));
+  }, [showForm]);
+
+  const updateRow = (index: number, field: keyof ItemRow, value: string) => {
+    setItemRows((rows) =>
+      rows.map((row, i) => (i === index ? { ...row, [field]: value } : row))
+    );
+  };
+
+  const addRow = () => setItemRows((rows) => [...rows, { sku: "", quantity: "1" }]);
+
+  const removeRow = (index: number) =>
+    setItemRows((rows) => (rows.length === 1 ? rows : rows.filter((_, i) => i !== index)));
 
   const fetchShipments = async () => {
     try {
@@ -71,12 +110,16 @@ function Shipments() {
   const createShipment = async () => {
     if (
       (staff && !customerName.trim()) ||
-      !origin.trim() ||
       !destination.trim() ||
-      !sku.trim() ||
-      !quantity
+      itemRows.some((row) => !row.sku || Number(row.quantity) < 1)
     ) {
-      setError("Please fill in all fields.");
+      setError("Please fill in all fields and choose a product for every row.");
+      return;
+    }
+
+    const skus = itemRows.map((row) => row.sku);
+    if (new Set(skus).size !== skus.length) {
+      setError("Each product can only appear once - change the quantity instead.");
       return;
     }
 
@@ -88,19 +131,18 @@ function Shipments() {
       await shipmentApi.post("/shipments/", {
         // For customers the backend uses the name from their login
         customer_name: staff ? customerName.trim() : user?.name ?? "",
-        origin: origin.trim(),
         destination: destination.trim(),
-        sku: sku.trim(),
-        quantity: Number(quantity),
+        items: itemRows.map((row) => ({
+          sku: row.sku,
+          quantity: Number(row.quantity),
+        })),
       });
 
       setSuccess("Shipment created successfully!");
 
       setCustomerName("");
-      setOrigin("");
       setDestination("");
-      setSku("");
-      setQuantity("");
+      setItemRows([{ sku: "", quantity: "1" }]);
 
       setShowForm(false);
 
@@ -120,7 +162,6 @@ function Shipments() {
     setEditingId(shipment.id);
 
     setEditCustomerName(shipment.customer_name);
-    setEditOrigin(shipment.origin);
     setEditDestination(shipment.destination);
 
     setError("");
@@ -131,14 +172,12 @@ function Shipments() {
     setEditingId(null);
 
     setEditCustomerName("");
-    setEditOrigin("");
     setEditDestination("");
   };
 
   const updateShipment = async (shipmentId: number) => {
     if (
       !editCustomerName.trim() ||
-      !editOrigin.trim() ||
       !editDestination.trim()
     ) {
       setError("Please fill in all fields.");
@@ -152,7 +191,6 @@ function Shipments() {
 
       await shipmentApi.put(`/shipments/${shipmentId}`, {
         customer_name: editCustomerName.trim(),
-        origin: editOrigin.trim(),
         destination: editDestination.trim(),
       });
 
@@ -253,37 +291,71 @@ function Shipments() {
 
             <input
               type="text"
-              placeholder="Origin"
-              value={origin}
-              onChange={(e) => setOrigin(e.target.value)}
-              style={inputStyle}
-            />
-
-            <input
-              type="text"
               placeholder="Destination"
               value={destination}
               onChange={(e) => setDestination(e.target.value)}
               style={inputStyle}
             />
 
-            <input
-              type="text"
-              placeholder="SKU (e.g. LAP-001)"
-              value={sku}
-              onChange={(e) => setSku(e.target.value)}
-              style={inputStyle}
-            />
-
-            <input
-              type="number"
-              placeholder="Quantity"
-              min="1"
-              value={quantity}
-              onChange={(e) => setQuantity(e.target.value)}
-              style={inputStyle}
-            />
           </div>
+
+          {/* ITEMS - one row per product */}
+          <h3 style={{ margin: "22px 0 10px", fontSize: "16px" }}>Items</h3>
+
+          {itemRows.map((row, index) => (
+            <div
+              key={index}
+              style={{
+                display: "grid",
+                gridTemplateColumns: "3fr 1fr auto",
+                gap: "12px",
+                marginBottom: "10px",
+              }}
+            >
+              <select
+                value={row.sku}
+                onChange={(e) => updateRow(index, "sku", e.target.value)}
+                style={inputStyle}
+              >
+                <option value="">Choose a product…</option>
+                {products.map((product) => (
+                  <option
+                    key={product.sku}
+                    value={product.sku}
+                    disabled={product.available === 0}
+                  >
+                    {product.name} ({product.sku}) – {product.available} available
+                  </option>
+                ))}
+              </select>
+
+              <input
+                type="number"
+                min="1"
+                placeholder="Qty"
+                value={row.quantity}
+                onChange={(e) => updateRow(index, "quantity", e.target.value)}
+                style={inputStyle}
+              />
+
+              <button
+                type="button"
+                onClick={() => removeRow(index)}
+                disabled={itemRows.length === 1}
+                style={{ ...editButton, opacity: itemRows.length === 1 ? 0.4 : 1 }}
+              >
+                Remove
+              </button>
+            </div>
+          ))}
+
+          <button type="button" onClick={addRow} style={editButton}>
+            + Add another product
+          </button>
+
+          <p style={{ color: "#6b7280", fontSize: "13px", marginTop: "12px" }}>
+            The order ships from one warehouse that has every item - preferably one in the destination city.
+          </p>
 
           <button
             onClick={createShipment}
@@ -321,6 +393,12 @@ function Shipments() {
 
                     <span>
                       {shipment.origin} → {shipment.destination}
+                      <div style={{ fontSize: "12px", color: "#6b7280", marginTop: "3px" }}>
+                        {shipment.items
+                          .map((item) => `${item.quantity} × ${item.product_name ?? item.sku}`)
+                          .join(", ")}
+                        {shipment.warehouse_code ? ` · from ${shipment.warehouse_code}` : ""}
+                      </div>
                     </span>
 
                     {staff ? (
@@ -378,7 +456,7 @@ function Shipments() {
                     <div
                       style={{
                         display: "grid",
-                        gridTemplateColumns: "1fr 1fr 1fr",
+                        gridTemplateColumns: "1fr 1fr",
                         gap: "14px",
                       }}
                     >
@@ -389,17 +467,6 @@ function Shipments() {
                           type="text"
                           value={editCustomerName}
                           onChange={(e) => setEditCustomerName(e.target.value)}
-                          style={inputStyle}
-                        />
-                      </div>
-
-                      <div>
-                        <label style={labelStyle}>Origin</label>
-
-                        <input
-                          type="text"
-                          value={editOrigin}
-                          onChange={(e) => setEditOrigin(e.target.value)}
                           style={inputStyle}
                         />
                       </div>

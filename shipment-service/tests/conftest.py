@@ -60,24 +60,37 @@ def anonymous():
 
 
 class FakeInventory:
-    """Pretends to be the Inventory Service."""
+    """Pretends to be the Inventory Service's /allocations endpoints."""
 
     def __init__(self):
-        self.calls = []          # e.g. [("reserve", "PHN-CASE", 2)]
+        self.calls = []          # e.g. [("reserve", {...payload...})]
         self.roles_seen = []     # role inside the token we were sent
         self.status_code = 200   # what to answer
+        self.detail = None       # error message to send back
         self.down = False        # simulate the service being offline
+        self.warehouse = {"id": 1, "code": "HYD", "name": "Hyderabad Hub", "city": "Hyderabad"}
 
-    def patch(self, url, json, timeout, headers=None):
+    def post(self, url, json, timeout, headers=None):
         token = (headers or {}).get("Authorization", "").removeprefix("Bearer ")
         self.roles_seen.append(
             jwt.decode(token, os.environ["JWT_SECRET"], algorithms=["HS256"])["role"]
         )
         if self.down:
             raise httpx.ConnectError("inventory is down")
-        sku, action = url.split("/inventory/sku/")[1].split("/")
-        self.calls.append((action, sku, json["quantity"]))
-        return httpx.Response(self.status_code, json={})
+
+        action = url.rsplit("/", 1)[1]
+        self.calls.append((action, json))
+
+        if self.status_code != 200:
+            return httpx.Response(self.status_code, json={"detail": self.detail or "error"})
+
+        return httpx.Response(200, json={
+            "warehouse": self.warehouse,
+            "items": [
+                {"sku": i["sku"], "product_name": i["sku"].title(), "quantity": i["quantity"]}
+                for i in json["items"]
+            ],
+        })
 
     def actions(self):
         return [call[0] for call in self.calls]
@@ -86,16 +99,17 @@ class FakeInventory:
 @pytest.fixture
 def inventory(monkeypatch):
     fake = FakeInventory()
-    monkeypatch.setattr(shipment_service.httpx, "patch", fake.patch)
+    monkeypatch.setattr(shipment_service.httpx, "post", fake.post)
     return fake
 
 
 NEW_SHIPMENT = {
     "customer_name": "Riya",
-    "origin": "Hyderabad",
     "destination": "Pune",
-    "sku": "PHN-CASE",
-    "quantity": 2,
+    "items": [
+        {"sku": "PHN-CASE", "quantity": 2},
+        {"sku": "CHG-USB", "quantity": 1},
+    ],
 }
 
 

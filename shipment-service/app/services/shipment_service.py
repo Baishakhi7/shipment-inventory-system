@@ -8,7 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, service_token
-from app.models.shipment import Shipment, ShipmentStatusHistory
+from app.models.shipment import Shipment, ShipmentItem, ShipmentStatusHistory
 from app.schemas.shipment import (
     ShipmentCreate,
     ShipmentUpdate,
@@ -56,17 +56,17 @@ DELETABLE_STATUSES = {"CREATED", "CANCELLED"}
 # TALKING TO THE INVENTORY SERVICE
 # ============================================================
 
-def call_inventory(action: str, sku: str, quantity: int) -> httpx.Response:
+def call_inventory(action: str, payload: dict) -> httpx.Response:
     """
-    Ask the Inventory Service to reserve / release / fulfil stock.
+    Ask the Inventory Service to reserve / release / fulfil an order.
 
     action: "reserve" | "release" | "fulfil"
     Raises 503 if the Inventory Service can't be reached.
     """
     try:
-        return httpx.patch(
-            f"{INVENTORY_SERVICE_URL}/inventory/sku/{sku}/{action}",
-            json={"quantity": quantity},
+        return httpx.post(
+            f"{INVENTORY_SERVICE_URL}/allocations/{action}",
+            json=payload,
             headers={"Authorization": f"Bearer {service_token()}"},
             timeout=5.0
         )
@@ -75,6 +75,21 @@ def call_inventory(action: str, sku: str, quantity: int) -> httpx.Response:
             status_code=503,
             detail="Inventory service unavailable"
         )
+
+
+def items_payload(items) -> list[dict]:
+    return [{"sku": item.sku, "quantity": item.quantity} for item in items]
+
+
+def inventory_detail(response: httpx.Response, fallback: str) -> str:
+    """Pass the Inventory Service's own message on (e.g. 'Unknown product(s): X')."""
+    try:
+        detail = response.json().get("detail")
+        if isinstance(detail, str):
+            return detail
+    except ValueError:
+        pass
+    return fallback
 
 
 def ensure_inventory_ok(response: httpx.Response, action: str):
@@ -86,7 +101,7 @@ def ensure_inventory_ok(response: httpx.Response, action: str):
     if response.status_code == 404:
         raise HTTPException(
             status_code=404,
-            detail="Product SKU not found"
+            detail=inventory_detail(response, "Product or warehouse not found")
         )
 
     if response.status_code in (401, 403):
@@ -106,7 +121,7 @@ def ensure_inventory_ok(response: httpx.Response, action: str):
         }
         raise HTTPException(
             status_code=409,
-            detail=messages.get(action, "Inventory conflict")
+            detail=inventory_detail(response, messages.get(action, "Inventory conflict"))
         )
 
     raise HTTPException(
@@ -176,25 +191,34 @@ def create_shipment(
         customer_id = shipment_data.customer_id
         customer_name = shipment_data.customer_name
 
-    # 1. Reserve inventory (in the other service)
-    response = call_inventory(
-        "reserve",
-        shipment_data.sku,
-        shipment_data.quantity
-    )
+    # 1. Reserve ALL items at ONE warehouse (the Inventory Service picks it)
+    response = call_inventory("reserve", {
+        "destination": shipment_data.destination,
+        "items": items_payload(shipment_data.items),
+    })
     ensure_inventory_ok(response, "reserve")
 
-    # 2. Save the shipment (in our database)
+    allocation = response.json()
+    warehouse = allocation["warehouse"]
+
+    # 2. Save the shipment + its items (in our database)
     try:
         shipment = Shipment(
             tracking_number=f"SHP-{uuid4().hex[:8].upper()}",
             customer_name=customer_name,
             customer_id=customer_id,
-            origin=shipment_data.origin,
+            origin=warehouse["city"],
             destination=shipment_data.destination,
-            sku=shipment_data.sku,
-            quantity=shipment_data.quantity,
-            status="CREATED"
+            warehouse_code=warehouse["code"],
+            status="CREATED",
+            items=[
+                ShipmentItem(
+                    sku=item["sku"],
+                    product_name=item["product_name"],
+                    quantity=item["quantity"],
+                )
+                for item in allocation["items"]
+            ],
         )
         db.add(shipment)
         add_history(db, shipment, None, "CREATED")
@@ -206,22 +230,21 @@ def create_shipment(
     except SQLAlchemyError:
         db.rollback()
 
-        # COMPENSATING ACTION: give the reserved stock back
+        # COMPENSATING ACTION: give ALL the reserved items back
         try:
-            undo = call_inventory(
-                "release",
-                shipment_data.sku,
-                shipment_data.quantity
-            )
+            undo = call_inventory("release", {
+                "warehouse_code": warehouse["code"],
+                "items": items_payload(shipment_data.items),
+            })
             if undo.status_code != 200:
                 logger.error(
-                    "Saga rollback failed: could not release %s x %s",
-                    shipment_data.quantity, shipment_data.sku
+                    "Saga rollback failed: could not release order at %s",
+                    warehouse["code"]
                 )
         except HTTPException:
             logger.error(
                 "Saga rollback failed: inventory unreachable for %s",
-                shipment_data.sku
+                warehouse["code"]
             )
 
         raise HTTPException(
@@ -278,13 +301,28 @@ def update_shipment(
         )
 
     shipment.customer_name = shipment_data.customer_name
-    shipment.origin = shipment_data.origin
     shipment.destination = shipment_data.destination
 
     db.commit()
     db.refresh(shipment)
 
     return shipment
+
+
+# ============================================================
+# STOCK HELPERS FOR AN EXISTING SHIPMENT
+# ============================================================
+
+def stock_payload(shipment: Shipment) -> dict:
+    return {
+        "warehouse_code": shipment.warehouse_code,
+        "items": items_payload(shipment.items),
+    }
+
+
+def release_stock(shipment: Shipment):
+    response = call_inventory("release", stock_payload(shipment))
+    ensure_inventory_ok(response, "release")
 
 
 # ============================================================
@@ -334,11 +372,10 @@ def update_shipment_status(
 
     # Stock side effects
     if new_status == "CANCELLED":
-        response = call_inventory("release", shipment.sku, shipment.quantity)
-        ensure_inventory_ok(response, "release")
+        release_stock(shipment)
 
     elif new_status == "DELIVERED":
-        response = call_inventory("fulfil", shipment.sku, shipment.quantity)
+        response = call_inventory("fulfil", stock_payload(shipment))
         ensure_inventory_ok(response, "fulfil")
 
     # Update status + write history
@@ -374,8 +411,7 @@ def delete_shipment(
         )
 
     if shipment.status == "CREATED":
-        response = call_inventory("release", shipment.sku, shipment.quantity)
-        ensure_inventory_ok(response, "release")
+        release_stock(shipment)
 
     db.delete(shipment)
     db.commit()

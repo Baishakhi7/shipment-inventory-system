@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey
+from sqlalchemy import CheckConstraint, Column, Integer, String, DateTime, ForeignKey
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 
@@ -29,12 +29,10 @@ class Shipment(Base):
 
     destination = Column(String, nullable=False)
 
-    # NEW: the shipment now remembers WHAT is inside it.
-    # Without these we can't release stock on cancel
-    # or use up stock on delivery.
-    sku = Column(String, nullable=False, index=True)
-
-    quantity = Column(Integer, nullable=False)
+    # Which warehouse is shipping this order (chosen by the Inventory
+    # Service). Needed later to release or fulfil the stock there.
+    # origin = that warehouse's city.  (Added by migration 0003.)
+    warehouse_code = Column(String, nullable=True, index=True)
 
     status = Column(
         String,
@@ -56,6 +54,15 @@ class Shipment(Base):
     # One shipment has MANY history rows (one-to-many).
     # cascade="all, delete-orphan" -> deleting a shipment
     # also deletes its history rows.
+    # One shipment has MANY items (one-to-many), e.g.
+    # 2 x Phone Case + 1 x USB Charger
+    items = relationship(
+        "ShipmentItem",
+        back_populates="shipment",
+        cascade="all, delete-orphan",
+        order_by="ShipmentItem.id"
+    )
+
     history = relationship(
         "ShipmentStatusHistory",
         back_populates="shipment",
@@ -96,3 +103,32 @@ class ShipmentStatusHistory(Base):
         "Shipment",
         back_populates="history"
     )
+
+
+class ShipmentItem(Base):
+    """One line of an order: which product, how many."""
+
+    __tablename__ = "shipment_items"
+
+    __table_args__ = (
+        CheckConstraint("quantity > 0", name="ck_shipment_items_quantity_positive"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    shipment_id = Column(
+        Integer,
+        ForeignKey("shipments.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
+    )
+
+    sku = Column(String, nullable=False, index=True)
+
+    # A copy of the product name AT THE TIME OF ORDER (like on an invoice).
+    # If the product is renamed later, old orders still show what was bought.
+    product_name = Column(String, nullable=True)
+
+    quantity = Column(Integer, nullable=False)
+
+    shipment = relationship("Shipment", back_populates="items")

@@ -10,26 +10,52 @@ def move(client, shipment_id, status):
 
 # ---------------- creating shipments ----------------
 
-def test_create_reserves_stock_and_starts_history(client, inventory, shipment):
+def test_create_reserves_all_items_and_starts_history(client, inventory, shipment):
     assert shipment["status"] == "CREATED"
-    assert shipment["sku"] == "PHN-CASE" and shipment["quantity"] == 2
     assert shipment["tracking_number"].startswith("SHP-")
-    assert inventory.calls == [("reserve", "PHN-CASE", 2)]
+    assert [(i["sku"], i["quantity"]) for i in shipment["items"]] == [("PHN-CASE", 2), ("CHG-USB", 1)]
+    assert shipment["items"][0]["product_name"] == "Phn-Case"   # copied from inventory's answer
+
+    # ONE reserve call for the whole order, with the destination
+    assert inventory.calls == [("reserve", {
+        "destination": "Pune",
+        "items": [{"sku": "PHN-CASE", "quantity": 2}, {"sku": "CHG-USB", "quantity": 1}],
+    })]
 
     history = client.get(f"/shipments/{shipment['id']}/history").json()
     assert [(h["from_status"], h["to_status"]) for h in history] == [(None, "CREATED")]
 
 
+def test_origin_is_the_chosen_warehouse(client, inventory):
+    inventory.warehouse = {"id": 2, "code": "PUN", "name": "Pune Hub", "city": "Pune"}
+    created = client.post("/shipments/", json=NEW_SHIPMENT).json()
+    assert created["warehouse_code"] == "PUN"
+    assert created["origin"] == "Pune"
+
+
 def test_create_fails_when_out_of_stock(client, inventory):
     inventory.status_code = 409
+    inventory.detail = "No single warehouse has all of these items in stock"
     response = client.post("/shipments/", json=NEW_SHIPMENT)
     assert response.status_code == 409
+    assert response.json()["detail"] == "No single warehouse has all of these items in stock"
     assert client.get("/shipments/").json() == []
 
 
 def test_create_fails_for_unknown_sku(client, inventory):
     inventory.status_code = 404
-    assert client.post("/shipments/", json=NEW_SHIPMENT).status_code == 404
+    inventory.detail = "Unknown product(s): CHG-USB"
+    response = client.post("/shipments/", json=NEW_SHIPMENT)
+    assert response.status_code == 404
+    assert "CHG-USB" in response.json()["detail"]
+
+
+def test_order_validation(client, inventory):
+    no_items = {**NEW_SHIPMENT, "items": []}
+    duplicate = {**NEW_SHIPMENT, "items": [{"sku": "A", "quantity": 1}, {"sku": "A", "quantity": 2}]}
+    assert client.post("/shipments/", json=no_items).status_code == 422
+    assert client.post("/shipments/", json=duplicate).status_code == 422
+    assert inventory.calls == []
 
 
 def test_create_when_inventory_is_down(client, inventory):
@@ -56,6 +82,10 @@ def test_saga_rollback_releases_stock_if_saving_fails(client, inventory, monkeyp
 
     assert response.status_code == 500
     assert inventory.actions() == ["reserve", "release"]   # reserved, then undone
+    assert inventory.calls[1][1] == {                        # ALL items released, at HYD
+        "warehouse_code": "HYD",
+        "items": [{"sku": "PHN-CASE", "quantity": 2}, {"sku": "CHG-USB", "quantity": 1}],
+    }
     assert len(client.get("/shipments/").json()) == 1
 
 
@@ -66,6 +96,7 @@ def test_full_happy_path_fulfils_stock_once(client, inventory, shipment):
         assert move(client, shipment["id"], status).status_code == 200
 
     assert inventory.actions() == ["reserve", "fulfil"]
+    assert inventory.calls[1][1]["warehouse_code"] == "HYD"
 
     history = client.get(f"/shipments/{shipment['id']}/history").json()
     assert [h["to_status"] for h in history] == [
@@ -121,7 +152,7 @@ def test_cannot_edit_delivered_shipment(client, inventory, shipment):
         move(client, shipment["id"], status)
     response = client.put(
         f"/shipments/{shipment['id']}",
-        json={"customer_name": "X", "origin": "A", "destination": "B"},
+        json={"customer_name": "X", "destination": "B"},
     )
     assert response.status_code == 409
 
@@ -206,7 +237,7 @@ def test_staff_moves_status_but_cannot_delete(client, inventory, shipment):
 def test_customer_cannot_edit_details(client, inventory):
     mine = client.post("/shipments/", headers=RIYA, json=NEW_SHIPMENT).json()
     response = client.put(f"/shipments/{mine['id']}", headers=RIYA,
-                          json={"customer_name": "X", "origin": "A", "destination": "B"})
+                          json={"customer_name": "X", "destination": "B"})
     assert response.status_code == 403
 
 
@@ -216,7 +247,7 @@ def test_public_tracking_hides_private_details(anonymous, client, inventory):
     assert public.status_code == 200
     body = public.json()
     assert body["customer_name"] == "R***"
-    assert "sku" not in body and "customer_id" not in body
+    assert "items" not in body and "customer_id" not in body
     assert anonymous.get(f"/shipments/track/{created['tracking_number']}/history").status_code == 200
 
 

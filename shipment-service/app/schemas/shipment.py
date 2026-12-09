@@ -1,7 +1,7 @@
 from datetime import datetime
 from enum import Enum
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ShipmentStatus(str, Enum):
@@ -13,26 +13,49 @@ class ShipmentStatus(str, Enum):
     CANCELLED = "CANCELLED"
 
 
+class ItemIn(BaseModel):
+    sku: str = Field(min_length=1, max_length=64)
+    quantity: int = Field(gt=0, le=10_000)
+
+
 class ShipmentCreate(BaseModel):
+    """
+    No "origin" any more: the Inventory Service picks the warehouse that
+    has all the items, and the origin becomes that warehouse's city.
+    """
     customer_name: str = Field(min_length=1)
-    origin: str = Field(min_length=1)
     destination: str = Field(min_length=1)
-    sku: str = Field(min_length=1)
-    quantity: int = Field(gt=0)
+    items: list[ItemIn] = Field(min_length=1, max_length=20)
 
     # Only used when STAFF create a shipment for an existing customer.
     # For customers it's ignored - we take their id from their token.
     customer_id: int | None = None
 
 
+    @field_validator("items")
+    @classmethod
+    def no_duplicate_skus(cls, items):
+        skus = [item.sku for item in items]
+        if len(skus) != len(set(skus)):
+            raise ValueError("Each SKU may appear only once - combine the quantities")
+        return items
+
+
 class ShipmentUpdate(BaseModel):
     customer_name: str = Field(min_length=1)
-    origin: str = Field(min_length=1)
     destination: str = Field(min_length=1)
 
 
 class ShipmentStatusUpdate(BaseModel):
     status: ShipmentStatus
+
+
+class ShipmentItemResponse(BaseModel):
+    sku: str
+    product_name: str | None
+    quantity: int
+
+    model_config = ConfigDict(from_attributes=True)
 
 
 class ShipmentResponse(BaseModel):
@@ -42,8 +65,8 @@ class ShipmentResponse(BaseModel):
     customer_id: int | None
     origin: str
     destination: str
-    sku: str
-    quantity: int
+    warehouse_code: str | None
+    items: list[ShipmentItemResponse]
     status: str
     created_at: datetime
     updated_at: datetime | None

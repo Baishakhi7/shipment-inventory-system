@@ -60,12 +60,27 @@ def anonymous():
     return TestClient(app)
 
 
-@pytest.fixture
-def phone_case(client):
-    """A product with 10 units in stock."""
-    response = client.post(
-        "/inventory/",
-        json={"product_name": "Phone Case", "sku": "PHN-CASE", "quantity": 10},
-    )
-    assert response.status_code == 201
+def add_warehouse(client, code, city):
+    response = client.post("/warehouses/", json={"code": code, "name": f"{city} Hub", "city": city})
+    assert response.status_code == 201, response.text
     return response.json()
+
+
+def add_stock(client, sku, name, warehouse, quantity):
+    response = client.post("/inventory/", json={
+        "sku": sku, "product_name": name, "warehouse_code": warehouse, "quantity": quantity,
+    })
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+@pytest.fixture
+def warehouses(client):
+    """Two warehouses: Hyderabad and Pune."""
+    return add_warehouse(client, "HYD", "Hyderabad"), add_warehouse(client, "PUN", "Pune")
+
+
+@pytest.fixture
+def phone_case(client, warehouses):
+    """10 phone cases in Hyderabad."""
+    return add_stock(client, "PHN-CASE", "Phone Case", "HYD", 10)
