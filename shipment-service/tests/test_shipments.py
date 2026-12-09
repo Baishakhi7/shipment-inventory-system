@@ -138,6 +138,89 @@ def test_cannot_delete_shipment_on_the_road(client, inventory, shipment):
 
 def test_track_by_tracking_number(client, inventory, shipment):
     tn = shipment["tracking_number"]
-    assert client.get(f"/shipments/track/{tn}").json()["id"] == shipment["id"]
+    assert client.get(f"/shipments/track/{tn}").json()["tracking_number"] == tn
     assert len(client.get(f"/shipments/track/{tn}/history").json()) == 1
     assert client.get("/shipments/track/SHP-NOPE").status_code == 404
+
+
+# ---------------- logins and permissions ----------------
+
+from tests.conftest import headers_for  # noqa: E402
+
+RIYA = headers_for("customer", sub="7", name="Riya Sharma")
+AMIT = headers_for("customer", sub="8", name="Amit")
+STAFF = headers_for("staff", sub="50")
+
+
+def test_no_token_is_401(anonymous):
+    assert anonymous.get("/shipments/").status_code == 401
+    assert anonymous.post("/shipments/", json=NEW_SHIPMENT).status_code == 401
+
+
+def test_inventory_is_called_with_service_token(client, inventory, shipment):
+    assert inventory.roles_seen == ["service"]
+
+
+def test_customer_orders_for_themselves(client, inventory):
+    # Riya types someone else's name and id - both are ignored
+    response = client.post("/shipments/", headers=RIYA,
+                           json={**NEW_SHIPMENT, "customer_name": "Fake", "customer_id": 999})
+    assert response.status_code == 201
+    assert response.json()["customer_id"] == 7
+    assert response.json()["customer_name"] == "Riya Sharma"
+
+
+def test_customer_sees_only_own_shipments(client, inventory):
+    client.post("/shipments/", headers=RIYA, json=NEW_SHIPMENT)
+    client.post("/shipments/", headers=AMIT, json=NEW_SHIPMENT)
+    client.post("/shipments/", headers=STAFF, json=NEW_SHIPMENT)
+
+    assert len(client.get("/shipments/", headers=RIYA).json()) == 1
+    assert len(client.get("/shipments/", headers=AMIT).json()) == 1
+    assert len(client.get("/shipments/", headers=STAFF).json()) == 3
+
+
+def test_customer_gets_404_for_someone_elses_shipment(client, inventory):
+    amits = client.post("/shipments/", headers=AMIT, json=NEW_SHIPMENT).json()
+    assert client.get(f"/shipments/{amits['id']}", headers=RIYA).status_code == 404
+    assert client.get(f"/shipments/{amits['id']}/history", headers=RIYA).status_code == 404
+    assert client.patch(f"/shipments/{amits['id']}/status", headers=RIYA,
+                        json={"status": "CANCELLED"}).status_code == 404
+
+
+def test_customer_can_cancel_own_but_not_move_it(client, inventory):
+    mine = client.post("/shipments/", headers=RIYA, json=NEW_SHIPMENT).json()
+    url = f"/shipments/{mine['id']}/status"
+    assert client.patch(url, headers=RIYA, json={"status": "PICKED_UP"}).status_code == 403
+    assert client.patch(url, headers=RIYA, json={"status": "CANCELLED"}).status_code == 200
+
+
+def test_staff_moves_status_but_cannot_delete(client, inventory, shipment):
+    assert move(client, shipment["id"], "PICKED_UP").status_code == 200
+    response = client.patch(f"/shipments/{shipment['id']}/status", headers=STAFF,
+                            json={"status": "IN_TRANSIT"})
+    assert response.status_code == 200
+    assert client.delete(f"/shipments/{shipment['id']}", headers=STAFF).status_code == 403
+
+
+def test_customer_cannot_edit_details(client, inventory):
+    mine = client.post("/shipments/", headers=RIYA, json=NEW_SHIPMENT).json()
+    response = client.put(f"/shipments/{mine['id']}", headers=RIYA,
+                          json={"customer_name": "X", "origin": "A", "destination": "B"})
+    assert response.status_code == 403
+
+
+def test_public_tracking_hides_private_details(anonymous, client, inventory):
+    created = client.post("/shipments/", headers=RIYA, json=NEW_SHIPMENT).json()
+    public = anonymous.get(f"/shipments/track/{created['tracking_number']}")
+    assert public.status_code == 200
+    body = public.json()
+    assert body["customer_name"] == "R***"
+    assert "sku" not in body and "customer_id" not in body
+    assert anonymous.get(f"/shipments/track/{created['tracking_number']}/history").status_code == 200
+
+
+def test_inventory_refusing_our_token_is_reported(client, inventory):
+    inventory.status_code = 403
+    response = client.post("/shipments/", json=NEW_SHIPMENT)
+    assert response.status_code == 502

@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.auth import CurrentUser, service_token
 from app.models.shipment import Shipment, ShipmentStatusHistory
 from app.schemas.shipment import (
     ShipmentCreate,
@@ -66,6 +67,7 @@ def call_inventory(action: str, sku: str, quantity: int) -> httpx.Response:
         return httpx.patch(
             f"{INVENTORY_SERVICE_URL}/inventory/sku/{sku}/{action}",
             json={"quantity": quantity},
+            headers={"Authorization": f"Bearer {service_token()}"},
             timeout=5.0
         )
     except httpx.RequestError:
@@ -85,6 +87,15 @@ def ensure_inventory_ok(response: httpx.Response, action: str):
         raise HTTPException(
             status_code=404,
             detail="Product SKU not found"
+        )
+
+    if response.status_code in (401, 403):
+        # Our service token was refused - a configuration problem
+        # (e.g. the two services have different JWT_SECRETs)
+        logger.error("Inventory rejected the service token (%s)", response.status_code)
+        raise HTTPException(
+            status_code=502,
+            detail="Inventory service refused our credentials"
         )
 
     if response.status_code == 409:
@@ -116,12 +127,33 @@ def add_history(db: Session, shipment: Shipment, from_status, to_status):
 
 
 # ============================================================
+# WHO CAN SEE WHAT
+# ============================================================
+
+def is_customer(user: CurrentUser) -> bool:
+    return user.role == "customer"
+
+
+def can_view(user: CurrentUser, shipment: Shipment) -> bool:
+    """Staff and admin see everything; customers only their own."""
+    if not is_customer(user):
+        return True
+    return shipment.customer_id == int(user.id)
+
+
+def mask_name(name: str) -> str:
+    """'Riya Sharma' -> 'R***' (for the public tracking page)."""
+    return f"{name[:1]}***" if name else "***"
+
+
+# ============================================================
 # CREATE SHIPMENT  (with SAGA rollback)
 # ============================================================
 
 def create_shipment(
     db: Session,
-    shipment_data: ShipmentCreate
+    shipment_data: ShipmentCreate,
+    user: CurrentUser
 ):
     """
     Two steps across two services:
@@ -135,6 +167,15 @@ def create_shipment(
     flight booking fails).
     """
 
+    # Customers always order for THEMSELVES: name and id come from
+    # their token, whatever they typed. Staff can order for anyone.
+    if is_customer(user):
+        customer_id = int(user.id)
+        customer_name = user.name or shipment_data.customer_name
+    else:
+        customer_id = shipment_data.customer_id
+        customer_name = shipment_data.customer_name
+
     # 1. Reserve inventory (in the other service)
     response = call_inventory(
         "reserve",
@@ -147,7 +188,8 @@ def create_shipment(
     try:
         shipment = Shipment(
             tracking_number=f"SHP-{uuid4().hex[:8].upper()}",
-            customer_name=shipment_data.customer_name,
+            customer_name=customer_name,
+            customer_id=customer_id,
             origin=shipment_data.origin,
             destination=shipment_data.destination,
             sku=shipment_data.sku,
@@ -192,8 +234,14 @@ def create_shipment(
 # READ
 # ============================================================
 
-def get_all_shipments(db: Session):
-    return db.query(Shipment).order_by(Shipment.id.desc()).all()
+def get_all_shipments(db: Session, user: CurrentUser):
+    query = db.query(Shipment)
+
+    # Customers: filter IN THE DATABASE to their own rows only
+    if is_customer(user):
+        query = query.filter(Shipment.customer_id == int(user.id))
+
+    return query.order_by(Shipment.id.desc()).all()
 
 
 def get_shipment_by_id(
@@ -246,7 +294,8 @@ def update_shipment(
 def update_shipment_status(
     db: Session,
     shipment: Shipment,
-    status_data: ShipmentStatusUpdate
+    status_data: ShipmentStatusUpdate,
+    user: CurrentUser
 ):
     """
     Move a shipment to its next status, following the state machine.
@@ -261,6 +310,13 @@ def update_shipment_status(
 
     current_status = shipment.status
     new_status = status_data.status.value
+
+    # Customers may only CANCEL their own shipment, never move it along
+    if is_customer(user) and new_status != "CANCELLED":
+        raise HTTPException(
+            status_code=403,
+            detail="Customers can only cancel a shipment"
+        )
 
     # Same status -> nothing to do
     if new_status == current_status:

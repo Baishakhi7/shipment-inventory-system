@@ -3,6 +3,7 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.auth import CurrentUser, require_roles
 from app.database import SessionLocal
 from app.models.inventory import Inventory
 from app.schemas.inventory import (
@@ -30,6 +31,19 @@ router = APIRouter(
     prefix="/inventory",
     tags=["Inventory"]
 )
+
+
+# ------------------------------------------------------------
+# WHO MAY DO WHAT
+# ------------------------------------------------------------
+# admin    -> everything
+# staff    -> view stock, restock
+# service  -> reserve / release / fulfil by SKU (the Shipment Service)
+# customer -> nothing here (customers see their shipments, not the warehouse)
+
+STAFF = require_roles("admin", "staff")
+ADMIN = require_roles("admin")
+SERVICE = require_roles("service", "admin")
 
 
 # DATABASE DEPENDENCY
@@ -94,7 +108,8 @@ def run_stock_operation(db, inventory, action, quantity):
 )
 def create_inventory(
     inventory: InventoryCreate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _user: CurrentUser = Depends(ADMIN)
 ):
     if get_inventory_by_sku(db, inventory.sku) is not None:
         raise HTTPException(status_code=409, detail="SKU already exists")
@@ -111,7 +126,8 @@ def create_inventory(
     response_model=List[InventoryResponse]
 )
 def get_inventory(
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _user: CurrentUser = Depends(STAFF)
 ):
     return get_all_inventory(db)
 
@@ -127,7 +143,8 @@ def get_inventory(
 )
 def get_inventory_item_by_sku(
     sku: str,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _user: CurrentUser = Depends(STAFF)
 ):
     return find_by_sku_or_404(db, sku)
 
@@ -140,7 +157,8 @@ def stock_operation_by_sku(
     sku: str,
     action: str,
     quantity_data: QuantityUpdate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _user: CurrentUser = Depends(SERVICE)
 ):
     """
     action = reserve | release | fulfil
@@ -166,7 +184,8 @@ def stock_operation_by_sku(
 )
 def get_inventory_item(
     inventory_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _user: CurrentUser = Depends(STAFF)
 ):
     return find_by_id_or_404(db, inventory_id)
 
@@ -178,7 +197,8 @@ def get_inventory_item(
 def update_inventory_item(
     inventory_id: int,
     inventory_data: InventoryUpdate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _user: CurrentUser = Depends(ADMIN)
 ):
     inventory = find_by_id_or_404(db, inventory_id)
 
@@ -200,7 +220,8 @@ def update_inventory_item(
 def add_inventory_stock(
     inventory_id: int,
     quantity_data: QuantityUpdate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _user: CurrentUser = Depends(STAFF)
 ):
     inventory = find_by_id_or_404(db, inventory_id)
 
@@ -215,7 +236,8 @@ def add_inventory_stock(
 )
 def check_inventory_availability(
     inventory_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _user: CurrentUser = Depends(STAFF)
 ):
     inventory = find_by_id_or_404(db, inventory_id)
 
@@ -236,7 +258,8 @@ def check_inventory_availability(
 def reserve_inventory_stock(
     inventory_id: int,
     quantity_data: QuantityUpdate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _user: CurrentUser = Depends(ADMIN)
 ):
     inventory = find_by_id_or_404(db, inventory_id)
     return run_stock_operation(db, inventory, "reserve", quantity_data.quantity)
@@ -249,7 +272,8 @@ def reserve_inventory_stock(
 def release_inventory_stock(
     inventory_id: int,
     quantity_data: QuantityUpdate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _user: CurrentUser = Depends(ADMIN)
 ):
     inventory = find_by_id_or_404(db, inventory_id)
     return run_stock_operation(db, inventory, "release", quantity_data.quantity)
@@ -261,7 +285,8 @@ def release_inventory_stock(
 )
 def delete_inventory_item(
     inventory_id: int,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _user: CurrentUser = Depends(ADMIN)
 ):
     inventory = find_by_id_or_404(db, inventory_id)
 

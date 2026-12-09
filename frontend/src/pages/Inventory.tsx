@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import axios from "axios";
+import { inventoryApi } from "../api";
 
 interface InventoryItem {
   id: number;
@@ -27,8 +27,8 @@ function Inventory() {
     try {
       setError("");
 
-      const response = await axios.get(
-        "http://localhost:8001/inventory/"
+      const response = await inventoryApi.get(
+        "/inventory/"
       );
 
       setItems(response.data);
@@ -49,7 +49,7 @@ function Inventory() {
     try {
       setError("");
 
-      await axios.post("http://localhost:8001/inventory/", {
+      await inventoryApi.post("/inventory/", {
         sku: sku.trim(),
         product_name: productName.trim(),
         quantity: Number(quantity),
@@ -78,8 +78,8 @@ function Inventory() {
     try {
       setError("");
 
-      await axios.patch(
-        `http://localhost:8001/inventory/${itemId}/add-stock`,
+      await inventoryApi.patch(
+        `/inventory/${itemId}/add-stock`,
         {
           quantity: Number(stockQuantity),
         }

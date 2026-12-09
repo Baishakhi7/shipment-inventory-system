@@ -19,6 +19,12 @@ class Shipment(Base):
 
     customer_name = Column(String, nullable=False)
 
+    # The customer's user id (from the Auth Service), so customers
+    # only ever see their own shipments. Empty for shipments that
+    # staff create for someone without an account.
+    # (Added by migration 0002.)
+    customer_id = Column(Integer, nullable=True, index=True)
+
     origin = Column(String, nullable=False)
 
     destination = Column(String, nullable=False)

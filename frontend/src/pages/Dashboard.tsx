@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import axios from "axios";
+import { inventoryApi, shipmentApi } from "../api";
 
 interface Shipment {
   id: number;
@@ -30,8 +30,8 @@ function Dashboard() {
       try {
         const [shipmentResponse, inventoryResponse] =
           await Promise.all([
-            axios.get("http://localhost:8000/shipments/"),
-            axios.get("http://localhost:8001/inventory/"),
+            shipmentApi.get("/shipments/"),
+            inventoryApi.get("/inventory/"),
           ]);
 
         setShipments(shipmentResponse.data);

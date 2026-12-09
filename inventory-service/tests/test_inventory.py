@@ -1,3 +1,4 @@
+import jwt
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -110,3 +111,44 @@ def test_no_overselling_under_concurrent_orders(client, phone_case):
 
     item = client.get("/inventory/sku/PHN-CASE").json()
     assert item["reserved_quantity"] == 10
+
+
+# ---------------- who may do what ----------------
+
+from tests.conftest import headers_for  # noqa: E402
+
+
+def test_no_token_is_401(anonymous):
+    assert anonymous.get("/inventory/").status_code == 401
+
+
+def test_customer_cannot_see_warehouse(client, phone_case):
+    assert client.get("/inventory/", headers=headers_for("customer")).status_code == 403
+
+
+def test_staff_can_view_and_restock_but_not_create_or_delete(client, phone_case):
+    staff = headers_for("staff")
+    assert client.get("/inventory/", headers=staff).status_code == 200
+    assert client.patch(f"/inventory/{phone_case['id']}/add-stock",
+                        json={"quantity": 1}, headers=staff).status_code == 200
+    assert client.post("/inventory/", json={"product_name": "X", "sku": "X", "quantity": 1},
+                       headers=staff).status_code == 403
+    assert client.delete(f"/inventory/{phone_case['id']}", headers=staff).status_code == 403
+
+
+def test_only_service_or_admin_moves_stock_by_sku(client, phone_case):
+    url = "/inventory/sku/PHN-CASE/reserve"
+    assert client.patch(url, json={"quantity": 1}, headers=headers_for("staff")).status_code == 403
+    assert client.patch(url, json={"quantity": 1}, headers=headers_for("customer")).status_code == 403
+    assert client.patch(url, json={"quantity": 1}, headers=headers_for("service")).status_code == 200
+
+
+def test_forged_token_rejected(client, phone_case):
+    forged = jwt.encode({"sub": "1", "role": "admin", "iss": "shiptrack-auth",
+                         "exp": 9999999999}, "wrong-secret", algorithm="HS256")
+    response = client.get("/inventory/", headers={"Authorization": f"Bearer {forged}"})
+    assert response.status_code == 401
+
+
+def test_health_is_public(anonymous):
+    assert anonymous.get("/health").status_code == 200

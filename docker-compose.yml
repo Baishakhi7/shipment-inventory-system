@@ -1,5 +1,6 @@
 # Values like ${POSTGRES_PASSWORD} are read from the .env file
 # in this folder (not uploaded to GitHub). See .env.example.
+# ${NAME:?message} means: refuse to start if NAME is missing.
 
 services:
 
@@ -30,6 +31,34 @@ services:
       retries: 10
 
 
+  auth-service:
+    build: ./auth-service
+    container_name: auth-api
+
+    ports:
+      - "8002:8002"
+
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: auth_db
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      JWT_SECRET: ${JWT_SECRET:?Add JWT_SECRET to your .env file}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@shiptrack.local}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Add ADMIN_PASSWORD to your .env file}
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+
   inventory-service:
     build: ./inventory-service
     container_name: inventory-api
@@ -43,6 +72,7 @@ services:
       POSTGRES_DB: inventory_db
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
+      JWT_SECRET: ${JWT_SECRET:?Add JWT_SECRET to your .env file}
 
     depends_on:
       postgres:
@@ -69,6 +99,7 @@ services:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       INVENTORY_SERVICE_URL: http://inventory-service:8001
+      JWT_SECRET: ${JWT_SECRET:?Add JWT_SECRET to your .env file}
 
     depends_on:
       postgres:
@@ -91,6 +122,7 @@ services:
       - "5173:80"
 
     depends_on:
+      - auth-service
       - shipment-service
       - inventory-service
 

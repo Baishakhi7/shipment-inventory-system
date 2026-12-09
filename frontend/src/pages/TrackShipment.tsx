@@ -1,8 +1,14 @@
 import { useState } from "react";
-import axios from "axios";
+import { shipmentApi } from "../api";
 
+interface HistoryEntry {
+  from_status: string | null;
+  to_status: string;
+  changed_at: string;
+}
+
+// What the PUBLIC tracking endpoint returns (customer name is masked)
 interface Shipment {
-  id: number;
   tracking_number: string;
   customer_name: string;
   origin: string;
@@ -15,6 +21,7 @@ interface Shipment {
 function TrackShipment() {
   const [trackingNumber, setTrackingNumber] = useState("");
   const [shipment, setShipment] = useState<Shipment | null>(null);
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -29,26 +36,25 @@ function TrackShipment() {
       setError("");
       setShipment(null);
 
-      // Get all shipments from the backend
-      const response = await axios.get(
-        "http://localhost:8000/shipments/"
-      );
+      setHistory([]);
 
-      // Find the shipment matching the entered tracking number
-      const foundShipment = response.data.find(
-        (item: Shipment) =>
-          item.tracking_number.toLowerCase() ===
-          trackingNumber.trim().toLowerCase()
-      );
+      // Ask the backend for THIS tracking number only.
+      // (Public endpoint - works without logging in.)
+      const code = encodeURIComponent(trackingNumber.trim().toUpperCase());
 
-      if (!foundShipment) {
+      const [details, timeline] = await Promise.all([
+        shipmentApi.get(`/shipments/track/${code}`),
+        shipmentApi.get(`/shipments/track/${code}/history`),
+      ]);
+
+      setShipment(details.data);
+      setHistory(timeline.data);
+    } catch (error: any) {
+      if (error.response?.status === 404) {
         setError("Shipment not found.");
-        return;
+      } else {
+        setError("Unable to connect to shipment service.");
       }
-
-      setShipment(foundShipment);
-    } catch (error) {
-      setError("Unable to connect to shipment service.");
     } finally {
       setLoading(false);
     }
@@ -162,6 +168,34 @@ function TrackShipment() {
                 </p>
               </div>
             </div>
+
+            {history.length > 0 && (
+              <div style={{ marginTop: "30px" }}>
+                <h2>Timeline</h2>
+
+                <ol style={{ listStyle: "none", marginTop: "16px" }}>
+                  {[...history].reverse().map((entry, index) => (
+                    <li
+                      key={index}
+                      style={{
+                        display: "flex",
+                        gap: "14px",
+                        padding: "10px 0",
+                        borderLeft: "2px solid #c7d2fe",
+                        paddingLeft: "16px",
+                      }}
+                    >
+                      <strong style={{ minWidth: "170px" }}>
+                        {entry.to_status.replaceAll("_", " ")}
+                      </strong>
+                      <span style={{ color: "#6b7280" }}>
+                        {new Date(entry.changed_at).toLocaleString()}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
           </div>
         )}
       </div>

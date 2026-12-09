@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import axios from "axios";
+import { shipmentApi } from "../api";
+import { isStaff, useAuth } from "../auth";
 
 interface Shipment {
   id: number;
@@ -21,7 +22,13 @@ const STATUS_OPTIONS = [
   "CANCELLED",
 ];
 
+// Customers may cancel only before the parcel is on the road
+const CANCELLABLE = ["CREATED", "PICKED_UP"];
+
 function Shipments() {
+  const { user } = useAuth();
+  const staff = isStaff(user);
+
   const [shipments, setShipments] = useState<Shipment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -51,7 +58,7 @@ function Shipments() {
     try {
       setError("");
 
-      const response = await axios.get("http://localhost:8000/shipments/");
+      const response = await shipmentApi.get("/shipments/");
 
       setShipments(response.data);
     } catch (error) {
@@ -63,7 +70,7 @@ function Shipments() {
 
   const createShipment = async () => {
     if (
-      !customerName.trim() ||
+      (staff && !customerName.trim()) ||
       !origin.trim() ||
       !destination.trim() ||
       !sku.trim() ||
@@ -78,8 +85,9 @@ function Shipments() {
       setError("");
       setSuccess("");
 
-      await axios.post("http://localhost:8000/shipments/", {
-        customer_name: customerName.trim(),
+      await shipmentApi.post("/shipments/", {
+        // For customers the backend uses the name from their login
+        customer_name: staff ? customerName.trim() : user?.name ?? "",
         origin: origin.trim(),
         destination: destination.trim(),
         sku: sku.trim(),
@@ -142,7 +150,7 @@ function Shipments() {
       setError("");
       setSuccess("");
 
-      await axios.put(`http://localhost:8000/shipments/${shipmentId}`, {
+      await shipmentApi.put(`/shipments/${shipmentId}`, {
         customer_name: editCustomerName.trim(),
         origin: editOrigin.trim(),
         destination: editDestination.trim(),
@@ -169,8 +177,8 @@ function Shipments() {
       setError("");
       setSuccess("");
 
-      await axios.patch(
-        `http://localhost:8000/shipments/${shipmentId}/status`,
+      await shipmentApi.patch(
+        `/shipments/${shipmentId}/status`,
         {
           status: newStatus,
         },
@@ -197,8 +205,8 @@ function Shipments() {
       {/* PAGE HEADER */}
       <div className="page-header">
         <div>
-          <h1>Shipments</h1>
-          <p>Manage and track all shipments</p>
+          <h1>{staff ? "Shipments" : "My Shipments"}</h1>
+          <p>{staff ? "Manage and track all shipments" : "Your orders and their delivery status"}</p>
         </div>
 
         <button
@@ -233,13 +241,15 @@ function Shipments() {
               marginTop: "20px",
             }}
           >
-            <input
-              type="text"
-              placeholder="Customer Name"
-              value={customerName}
-              onChange={(e) => setCustomerName(e.target.value)}
-              style={inputStyle}
-            />
+            {staff && (
+              <input
+                type="text"
+                placeholder="Customer Name"
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                style={inputStyle}
+              />
+            )}
 
             <input
               type="text"
@@ -313,26 +323,45 @@ function Shipments() {
                       {shipment.origin} → {shipment.destination}
                     </span>
 
-                    <select
-                      value={shipment.status}
-                      onChange={(e) =>
-                        updateStatus(shipment.id, e.target.value)
-                      }
-                      style={statusSelect}
-                    >
-                      {STATUS_OPTIONS.map((status) => (
-                        <option key={status} value={status}>
-                          {status}
-                        </option>
-                      ))}
-                    </select>
+                    {staff ? (
+                      <select
+                        value={shipment.status}
+                        onChange={(e) =>
+                          updateStatus(shipment.id, e.target.value)
+                        }
+                        style={statusSelect}
+                      >
+                        {STATUS_OPTIONS.map((status) => (
+                          <option key={status} value={status}>
+                            {status}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span className="status created">{shipment.status}</span>
+                    )}
 
-                    <button
-                      onClick={() => startEditing(shipment)}
-                      style={editButton}
-                    >
-                      Edit
-                    </button>
+                    {staff ? (
+                      <button
+                        onClick={() => startEditing(shipment)}
+                        style={editButton}
+                      >
+                        Edit
+                      </button>
+                    ) : CANCELLABLE.includes(shipment.status) ? (
+                      <button
+                        onClick={() => {
+                          if (window.confirm(`Cancel shipment ${shipment.tracking_number}?`)) {
+                            updateStatus(shipment.id, "CANCELLED");
+                          }
+                        }}
+                        style={{ ...editButton, background: "#dc2626", color: "white" }}
+                      >
+                        Cancel
+                      </button>
+                    ) : (
+                      <span />
+                    )}
                   </div>
                 )}
 

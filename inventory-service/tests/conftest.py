@@ -12,8 +12,12 @@ import sys
 
 # Must be set BEFORE the app (and its database engine) is imported
 os.environ.setdefault("DATABASE_URL", "sqlite:///./test_inventory.db")
+os.environ.setdefault("JWT_SECRET", "test-secret")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+import jwt  # noqa: E402
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -29,8 +33,30 @@ def fresh_database():
     yield
 
 
+def token_for(role, sub="1"):
+    """Make a real signed token, exactly like the Auth Service would."""
+    now = datetime.now(timezone.utc)
+    return jwt.encode(
+        {"sub": sub, "role": role, "name": role.title(), "iss": "shiptrack-auth",
+         "iat": now, "exp": now + timedelta(minutes=5)},
+        os.environ["JWT_SECRET"],
+        algorithm="HS256",
+    )
+
+
+def headers_for(role):
+    return {"Authorization": f"Bearer {token_for(role)}"}
+
+
 @pytest.fixture
 def client():
+    """By default every request is sent as an ADMIN."""
+    return TestClient(app, headers=headers_for("admin"))
+
+
+@pytest.fixture
+def anonymous():
+    """A client with no token at all."""
     return TestClient(app)
 
 
